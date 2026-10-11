@@ -8,12 +8,12 @@
   "copyFromItemId": "1083698755183",
   "_copyFromItemId说明": "【模板商品ID】所有新链接都通过它的「发布相似宝贝」复制生成；它的 SKU 模板决定了新链接的机型范围。",
 
-  "titleSuffix": "适用苹果18pro手机壳菲林二合一nova16华为p90mate80小米17opporeno15vivo荣耀iPhone套",
+  "titleSuffix": "适用苹果18pro手机壳菲林二合一磁吸nova16华为mate80小米17oppovivo荣耀iphone17promax",
   "_titleSuffix说明": "【标题后缀】最终标题 = 素材目录名 + 这个后缀，脚本不做任何改写。",
   "titleRule": {
     "maxWeight": 100,
-    "designNameMaxWeight": 20,
-    "_说明": "平台上限 100 个字符，且汉字按 2 个字符计；这个后缀本身占 80 权重，所以素材目录名（=标题前缀）最多 20 权重，实操是「目录名里的汉字 ≤ 7 个」。",
+    "designNameMaxWeight": 19,
+    "_说明": "平台上限 100 个字符，且汉字按 2 个字符计；这个后缀本身占 81 权重，所以素材目录名（=标题前缀）最多 19 权重，实操是「目录名里的汉字 ≤ 9 个」。",
     "guardMode": "warn"
   },
 
