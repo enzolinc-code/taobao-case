@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
-// 一条命令上架：按 config/ 生成配置 → 调批量脚本上架。
+// 一条命令上架：自动压缩未压素材 → 生成配置 → 调批量脚本上架。
 //
 // 用法:
 //   node bin/new.js 6            # 上架接下来 6 条（按编号从小到大）
@@ -14,8 +14,10 @@ const { spawnSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const SKILL = path.join(ROOT, 'taobao-phonecase-listing', 'scripts');
+const COMPRESSOR = path.join(ROOT, '_listing-work', 'compress-designs.ps1');
 const readJson = (p) => JSON.parse(fs.readFileSync(p, 'utf8'));
 const weight = (s) => Array.from(String(s)).reduce((sum, ch) => sum + (ch.charCodeAt(0) > 255 ? 2 : 1), 0);
+const IMAGE_RE = /\.(jpg|jpeg|png|webp)$/i;
 
 const args = process.argv.slice(2);
 const DRY = args.includes('--dry');
@@ -78,6 +80,45 @@ function buildItem(shop, no, design) {
   };
 }
 
+function needsCompression(dir) {
+  if (!fs.existsSync(dir)) return false;
+  const files = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && IMAGE_RE.test(e.name));
+  // 压缩脚本会保留 SKU_* 和 删除* 为 PNG；其余主图/详情图正常会转成 JPEG。
+  // 非 SKU 的 PNG 超过 1 张，说明这套素材还没有按上新压缩流程处理。
+  const nonSkuPng = files.filter((e) => /\.png$/i.test(e.name) &&
+    !e.name.startsWith('SKU_') && !e.name.startsWith('删除')).length;
+  return nonSkuPng > 1;
+}
+
+function autoCompress(targets) {
+  const pending = targets.filter((t) => needsCompression(t.design.dir));
+  if (!pending.length) {
+    console.log('压缩检查：本批素材已全部压缩，跳过。');
+    return;
+  }
+
+  console.log('压缩检查：发现 ' + pending.length + ' 套未压缩素材，自动执行 medium 压缩…');
+  const result = spawnSync('powershell.exe', [
+    '-NoProfile',
+    '-ExecutionPolicy', 'Bypass',
+    '-File', COMPRESSOR,
+    '-Designs', ...pending.map((t) => t.design.name),
+    '-Quality', 'medium',
+  ], { cwd: ROOT, stdio: 'inherit' });
+
+  if (result.error || result.status !== 0) {
+    console.error('自动压缩失败，已中止上架。' + (result.error ? ' ' + result.error.message : ''));
+    process.exit(result.status || 1);
+  }
+
+  const remaining = pending.filter((t) => needsCompression(t.design.dir));
+  if (remaining.length) {
+    console.error('自动压缩后仍有未压素材，已中止上架：' + remaining.map((t) => t.design.name).join('、'));
+    process.exit(1);
+  }
+  console.log('压缩检查：本批 ' + pending.length + ' 套自动压缩完成。');
+}
+
 function main() {
   const { shop, designs } = scan();
   const { listed, maxNo } = ledger();
@@ -117,7 +158,10 @@ function main() {
     process.exit(0);
   }
 
-  // 1) 生成配置
+  // 1) 自动压缩本批未压素材；失败则不创建配置、不上架
+  autoCompress(targets);
+
+  // 2) 生成配置
   for (const t of targets) {
     const dir = path.join(ROOT, shop.paths.itemDirPrefix + t.no);
     fs.mkdirSync(dir, { recursive: true });
@@ -130,7 +174,7 @@ function main() {
     process.exit(0);
   }
 
-  // 2) 清场 + 批量上架
+  // 3) 清场 + 批量上架
   spawnSync(process.execPath, [path.join(ROOT, '_listing-work', 'restart-pipeline.js')], { stdio: 'inherit' });
   const r = spawnSync(process.execPath, [
     path.join(SKILL, 'batch-accumulate.js'),
