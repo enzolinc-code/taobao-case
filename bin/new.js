@@ -98,23 +98,26 @@ function autoCompress(targets) {
   }
 
   console.log('压缩检查：发现 ' + pending.length + ' 套未压缩素材，自动执行 medium 压缩…');
-  const result = spawnSync('powershell.exe', [
-    '-NoProfile',
-    '-ExecutionPolicy', 'Bypass',
-    '-File', COMPRESSOR,
-    '-Designs', ...pending.map((t) => t.design.name),
-    '-Quality', 'medium',
-  ], { cwd: ROOT, stdio: 'inherit' });
+  // Windows 下把多个中文参数直接跟在 -Designs 后会遇到 PowerShell 数组绑定不一致，
+  // 逐套调用最稳，也便于失败时准确指出目录。
+  for (const t of pending) {
+    const result = spawnSync('powershell.exe', [
+      '-NoProfile',
+      '-ExecutionPolicy', 'Bypass',
+      '-File', COMPRESSOR,
+      '-Designs', t.design.name,
+      '-Quality', 'medium',
+    ], { cwd: ROOT, stdio: 'inherit' });
 
-  if (result.error || result.status !== 0) {
-    console.error('自动压缩失败，已中止上架。' + (result.error ? ' ' + result.error.message : ''));
-    process.exit(result.status || 1);
-  }
-
-  const remaining = pending.filter((t) => needsCompression(t.design.dir));
-  if (remaining.length) {
-    console.error('自动压缩后仍有未压素材，已中止上架：' + remaining.map((t) => t.design.name).join('、'));
-    process.exit(1);
+    if (result.error || result.status !== 0) {
+      console.error('自动压缩失败，已中止上架：' + t.design.name +
+        (result.error ? ' ' + result.error.message : ''));
+      process.exit(result.status || 1);
+    }
+    if (needsCompression(t.design.dir)) {
+      console.error('自动压缩后仍有未压主图，已中止上架：' + t.design.name);
+      process.exit(1);
+    }
   }
   console.log('压缩检查：本批 ' + pending.length + ' 套自动压缩完成。');
 }
