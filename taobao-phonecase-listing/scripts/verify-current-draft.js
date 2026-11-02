@@ -18,6 +18,7 @@ const {
 } = require('./lib/browser');
 const { loadAssets } = require('./load-listing-assets');
 const { effectiveTitle } = require('./lib/fill-core');
+const { inferColorIndexes } = require('./lib/sku-search');
 
 function baseName(file) {
   return path.basename(file).replace(/\.[^.]+$/, '');
@@ -147,6 +148,7 @@ async function main() {
 
   const actual = await page.evaluate(() => {
     const oid = (img) => {
+      if (!img) return null;
       const match = (img.currentSrc || img.src || '').match(/(O1CN[A-Za-z0-9]+)/);
       return match ? match[1] : null;
     };
@@ -158,12 +160,20 @@ async function main() {
         const rightIndex = Number((right.id.match(/^(\d+)/) || [])[1]);
         return leftIndex - rightIndex;
       });
-    const skuSearch = skuRows
-      .map((cell) => oid(cell.querySelector('img')))
-      .filter(Boolean);
-    const tableColor = skuRows
-      .map((cell) => oid(cell.nextElementSibling && cell.nextElementSibling.querySelector('img')))
-      .filter(Boolean);
+    const skuRowDetails = skuRows.map((cell) => ({
+      text: String((cell.closest('tr') && cell.closest('tr').innerText) || '').replace(/\s+/g, ' ').trim(),
+      oid: oid(cell.querySelector('img')),
+    }));
+    const skuSearch = skuRowDetails.map((row) => row.oid);
+    const colorImages = {};
+    document.querySelectorAll('.sell-new-sku-table-content tbody tr td').forEach((cell) => {
+      const text = String(cell.innerText || '').replace(/\s+/g, ' ').trim();
+      if (!/【?软壳全包|大孔二合一/.test(text)) return;
+      const image = cell.querySelector('img');
+      if (!image) return;
+      colorImages[text.slice(0, 24)] = oid(image);
+    });
+    const tableColor = [...new Set(Object.values(colorImages).filter(Boolean))];
     const drawerSku = [...document.querySelectorAll('div.next-drawer li.has-upload-img img')]
       .map(oid)
       .filter(Boolean);
@@ -175,6 +185,7 @@ async function main() {
       whiteBg: images('#struct-yinHeWhiteBgImage .drag-item img'),
       whiteBgSrc: whiteBgImage ? whiteBgImage.currentSrc || whiteBgImage.src : null,
       skuSearch,
+      skuRowTexts: skuRowDetails.map((row) => row.text),
       tableColor,
       drawerSku,
     };
@@ -205,7 +216,15 @@ async function main() {
       problems.push('白底图不是本次上传的图片，且画面比对未通过');
     }
   }
-  if (!sameArray(expected.skuSearch, actual.skuSearch)) {
+  const skuBaseNames = Object.values(assets.sku).map(baseName);
+  let expectedSkuSearch = expected.skuSearch;
+  if (!actual.skuSearch.length) {
+    problems.push('SKU搜索主图没有任何图片');
+  } else if (actual.skuSearch.length !== expected.skuSearch.length) {
+    const colorIndexes = inferColorIndexes(actual.skuRowTexts, skuBaseNames);
+    expectedSkuSearch = colorIndexes.map((colorIndex) => expected.skuSearch[colorIndex]);
+  }
+  if (!sameArray(expectedSkuSearch, actual.skuSearch)) {
     problems.push('SKU搜索主图编号或顺序不一致');
   }
   if (duoDrawerUsed) {
@@ -235,6 +254,7 @@ async function main() {
     assetsDir,
     manifest: manifest.file,
     expected,
+    expectedSkuSearch,
     actual,
     errors,
     risk,
