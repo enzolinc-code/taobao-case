@@ -36,6 +36,60 @@ function missingFrom(expected, actual) {
   return expected.filter((oid) => oid && !got.has(oid));
 }
 
+// 白底图可能被平台实时处理成新的 O1CN（尺寸/编码变化，画面不变）。
+// 编号对不上时再做一次浏览器内缩略图像素比对，避免把正常处理误判为换图。
+async function compareImageContent(page, localFile, remoteSrc) {
+  if (!localFile || !remoteSrc) return { ok: false, reason: '缺少本地图或页面图地址' };
+  const ext = path.extname(localFile).toLowerCase();
+  const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+  const localData = 'data:' + mime + ';base64,' + fs.readFileSync(localFile).toString('base64');
+  return page
+    .evaluate(
+      async ({ local, remote }) => {
+        const load = async (url) => {
+          const response = await fetch(url);
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          return createImageBitmap(await response.blob());
+        };
+        const [left, right] = await Promise.all([load(local), load(remote)]);
+        const size = 96;
+        const canvas = (image) => {
+          const item = document.createElement('canvas');
+          item.width = size;
+          item.height = size;
+          const context = item.getContext('2d', { willReadFrequently: true });
+          context.imageSmoothingEnabled = true;
+          context.imageSmoothingQuality = 'high';
+          context.drawImage(image, 0, 0, size, size);
+          return context.getImageData(0, 0, size, size);
+        };
+        const leftPixels = canvas(left);
+        const rightPixels = canvas(right);
+        let total = 0;
+        let changed = 0;
+        for (let index = 0; index < leftPixels.data.length; index += 4) {
+          const delta =
+            Math.abs(leftPixels.data[index] - rightPixels.data[index]) +
+            Math.abs(leftPixels.data[index + 1] - rightPixels.data[index + 1]) +
+            Math.abs(leftPixels.data[index + 2] - rightPixels.data[index + 2]);
+          total += delta;
+          if (delta / 3 > 24) changed += 1;
+        }
+        left.close();
+        right.close();
+        const pixels = size * size;
+        return {
+          left: { width: left.width, height: left.height },
+          right: { width: right.width, height: right.height },
+          mae: total / (pixels * 3 * 255),
+          changedRatio: changed / pixels,
+        };
+      },
+      { local: localData, remote: remoteSrc }
+    )
+    .catch((error) => ({ ok: false, reason: error.message }));
+}
+
 async function main() {
   const itemArg = getArg('item');
   if (!itemArg) {
@@ -61,7 +115,8 @@ async function main() {
     main: expectedOids(assets.main, manifest),
     detail: expectedOids(assets.detail, manifest),
     whiteBg: assets.whiteBg ? manifest.map.get(baseName(assets.whiteBg)) || null : null,
-    sku: Object.values(assets.sku).map((file) => manifest.map.get(baseName(file)) || null),
+    skuSearch: Object.values(assets.sku).map((file) => manifest.map.get(baseName(file)) || null),
+    skuColor: Object.values(assets.sku).map((file) => manifest.map.get(baseName(file)) || null),
   };
 
   const { context } = await connect();
@@ -97,16 +152,18 @@ async function main() {
     };
     const images = (selector) => [...document.querySelectorAll(selector)].map(oid).filter(Boolean);
     const titleInput = document.querySelector('.sell-component-tbtitle-input input');
-    const skuPanel = document.querySelector('.sell-new-sku-table-content');
-    const sku = [];
-    if (skuPanel) {
-      for (const cell of skuPanel.querySelectorAll('tbody tr td')) {
-        const text = (cell.innerText || '').replace(/\s+/g, ' ').trim();
-        if (!/软壳全包|大孔二合一/.test(text)) continue;
-        const image = cell.querySelector('img');
-        if (image) sku.push(oid(image));
-      }
-    }
+    const whiteBgImage = document.querySelector('#struct-yinHeWhiteBgImage .drag-item img');
+    const skuRows = [...document.querySelectorAll('td[id$="-skuPicture"]')].sort((left, right) => {
+        const leftIndex = Number((left.id.match(/^(\d+)/) || [])[1]);
+        const rightIndex = Number((right.id.match(/^(\d+)/) || [])[1]);
+        return leftIndex - rightIndex;
+      });
+    const skuSearch = skuRows
+      .map((cell) => oid(cell.querySelector('img')))
+      .filter(Boolean);
+    const tableColor = skuRows
+      .map((cell) => oid(cell.nextElementSibling && cell.nextElementSibling.querySelector('img')))
+      .filter(Boolean);
     const drawerSku = [...document.querySelectorAll('div.next-drawer li.has-upload-img img')]
       .map(oid)
       .filter(Boolean);
@@ -116,7 +173,9 @@ async function main() {
       main: images('#struct-mainImagesGroup .drag-item img'),
       detail: images('#panel_edit img'),
       whiteBg: images('#struct-yinHeWhiteBgImage .drag-item img'),
-      sku: sku.filter(Boolean),
+      whiteBgSrc: whiteBgImage ? whiteBgImage.currentSrc || whiteBgImage.src : null,
+      skuSearch,
+      tableColor,
       drawerSku,
     };
   });
@@ -133,14 +192,28 @@ async function main() {
   }
   const detailMissing = missingFrom(expected.detail, actual.detail);
   if (detailMissing.length) problems.push('详情图缺少：' + detailMissing.join(','));
+  let whiteBgContentCheck = null;
   const whiteMissing = missingFrom([expected.whiteBg], actual.whiteBg);
-  if (whiteMissing.length) problems.push('白底图不是本次上传的图片');
+  if (whiteMissing.length) {
+    whiteBgContentCheck = await compareImageContent(page, assets.whiteBg, actual.whiteBgSrc);
+    if (
+      !whiteBgContentCheck ||
+      whiteBgContentCheck.reason ||
+      whiteBgContentCheck.mae > 0.02 ||
+      whiteBgContentCheck.changedRatio > 0.08
+    ) {
+      problems.push('白底图不是本次上传的图片，且画面比对未通过');
+    }
+  }
+  if (!sameArray(expected.skuSearch, actual.skuSearch)) {
+    problems.push('SKU搜索主图编号或顺序不一致');
+  }
   if (duoDrawerUsed) {
-    if (!sameArray(expected.sku, actual.drawerSku)) {
+    if (!sameArray(expected.skuColor, actual.drawerSku)) {
       problems.push('DUO 四行 SKU 色图编号或顺序不一致');
     }
   } else {
-    const skuMissing = missingFrom(expected.sku, actual.sku);
+    const skuMissing = missingFrom(expected.skuColor, actual.tableColor);
     if (skuMissing.length) problems.push('SKU 色图缺少：' + skuMissing.join(','));
   }
 
@@ -165,6 +238,7 @@ async function main() {
     actual,
     errors,
     risk,
+    whiteBgContentCheck,
     problems,
     ok: problems.length === 0,
   };
@@ -177,7 +251,8 @@ async function main() {
     main: actual.main.length,
     detail: actual.detail.length,
     whiteBg: actual.whiteBg.length,
-    sku: actual.sku.length,
+    skuSearch: actual.skuSearch.length,
+    tableColor: actual.tableColor.length,
     drawerSku: actual.drawerSku.length,
     duoDrawerUsed,
     errors,

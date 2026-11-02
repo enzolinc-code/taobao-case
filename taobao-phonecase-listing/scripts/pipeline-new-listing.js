@@ -7,6 +7,7 @@
 //   3. 换标题
 //   4. 主图 1:1 + 3:4（一次多选填满）
 //   5. SKU 颜色图（抽屉里启用颜色图模式 → 一次多选）
+//   5a. SKU 搜索主图（逐色写入表格首列并回读）
 //   6. 详情图（一次多选）
 //   7. 型号（北京时间 YYYY+M+D+HH+MM）
 //   8. 提交并关闭页面（可选，--submit；提交前会先打状态快照，成功后自动关标签页）
@@ -183,7 +184,10 @@ async function main() {
   const skuArgs = ['--dir', dir];
   if (item.skuIncludesWhiteBg) skuArgs.push('--include-white-sku');
   steps.push(runStep('5. SKU 颜色图（一次多选）', 'fill-sku-color-images.js', skuArgs));
-  // 这一步结束时页面常留一个要点「确定」的弹窗，不关掉会挡住下一步（详情图点不到）。
+  // 色图确认后，表格首列仍会沿用模板旧图。必须通过「更多批量 → 批量填充SKU搜索主图」
+  // 逐色把本次 SKU 图填到搜索主图列，不能只看 SKU 抽屉回读。
+  steps.push(runStep('5a. SKU 搜索主图（逐色填充并回读）', 'fill-sku-search-images.js', skuArgs));
+  // 兼容其他弹窗收尾；正常情况下 5a 已点完搜索主图弹窗的「确定」。
   steps.push(runStep('5b. 关闭遗留弹窗', 'dismiss-dialogs.js', []));
   steps.push(runStep('6. 详情图（一次多选）', 'fill-detail-images.js', ['--dir', dir]));
   // 白底图：默认用目录里的 SKU_1（800x800 正视图纯白底），结果可控。
