@@ -183,7 +183,13 @@ async function main() {
   steps.push(runStep('4. 换标题', 'set-listing-title.js', ['--item', itemPath]));
   const skuArgs = ['--dir', dir];
   if (item.skuIncludesWhiteBg) skuArgs.push('--include-white-sku');
-  steps.push(runStep('5. SKU 颜色图（一次多选）', 'fill-sku-color-images.js', skuArgs));
+  let skuColorStep = runStep('5. SKU 颜色图（一次多选）', 'fill-sku-color-images.js', skuArgs);
+  if (!skuColorStep.ok) {
+    console.log('');
+    console.log('SKU 颜色图首次未完成（常见为素材中心未打开），自动重试一次。');
+    skuColorStep = runStep('5r. SKU 颜色图（失败重试）', 'fill-sku-color-images.js', skuArgs);
+  }
+  steps.push(skuColorStep);
   // 色图确认后，表格首列仍会沿用模板旧图。必须通过「更多批量 → 批量填充SKU搜索主图」
   // 逐色把本次 SKU 图填到搜索主图列，不能只看 SKU 抽屉回读。
   steps.push(runStep('5a. SKU 搜索主图（逐色填充并回读）', 'fill-sku-search-images.js', skuArgs));
