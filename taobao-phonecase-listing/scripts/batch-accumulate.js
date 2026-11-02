@@ -20,6 +20,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { SKIP_RE } = require('./load-listing-assets');
+const { effectiveTitle } = require('./lib/fill-core');
 
 const HERE = __dirname;
 const ROOT = path.resolve(HERE, '..', '..');
@@ -92,7 +93,7 @@ function expectedUploadCount(dirPath) {
 }
 
 // 发布是否成功：找这次运行之后新出的、标题匹配的 submit-report
-function publishedOk(design, sinceMs) {
+function publishedOk(expectedTitle, sinceMs) {
   const dirs = fs.readdirSync(OUT).filter((d) => d.startsWith('submit-'));
   for (const d of dirs) {
     const f = path.join(OUT, d, 'submit-report.json');
@@ -102,7 +103,9 @@ function publishedOk(design, sinceMs) {
     try {
       const j = JSON.parse(fs.readFileSync(f, 'utf8'));
       const title = (j.snapshot && j.snapshot.title) || '';
-      if (title.startsWith(design) && j.result && j.result.kind === 'success') return j.result.text.match(/商品ID[：:]\s*(\d+)/);
+      if (title === expectedTitle && j.result && j.result.kind === 'success') {
+        return j.result.text.match(/商品ID[：:]\s*(\d+)/);
+      }
     } catch (e) {
       /* 忽略坏报告 */
     }
@@ -114,7 +117,7 @@ function publishedOk(design, sinceMs) {
 // 用途：台账还没记账时，"待上架"会算错，脚本就会把已经上过的再发一遍 → 重复铺货。
 // 639 已经这样出过一次重复，所以这里默认拦住；确实要重发就加 --allow-republish。
 const ALLOW_REPUBLISH = process.argv.includes('--allow-republish');
-function alreadyPublished(design) {
+function alreadyPublished(expectedTitle) {
   if (!fs.existsSync(OUT)) return null;
   for (const d of fs.readdirSync(OUT).filter((x) => x.startsWith('submit-'))) {
     const f = path.join(OUT, d, 'submit-report.json');
@@ -122,7 +125,7 @@ function alreadyPublished(design) {
     try {
       const j = JSON.parse(fs.readFileSync(f, 'utf8'));
       const title = (j.snapshot && j.snapshot.title) || '';
-      if (title.startsWith(design) && j.result && j.result.kind === 'success') {
+      if (title === expectedTitle && j.result && j.result.kind === 'success') {
         const m = j.result.text.match(/商品ID[：:]\s*(\d+)/);
         return m ? m[1] : '（ID 未读出来）';
       }
@@ -145,6 +148,7 @@ function main() {
     }
     const item = JSON.parse(fs.readFileSync(itemPath, 'utf8'));
     const design = path.basename(item.assetsDir);
+    const expectedTitle = effectiveTitle(item, path.dirname(itemPath));
     const dirPath = path.resolve(path.dirname(itemPath), item.assetsDir);
     if (!fs.existsSync(dirPath)) {
       stopped = no + ' 素材目录不存在: ' + dirPath;
@@ -193,7 +197,7 @@ function main() {
     }
 
     // ── 2. 用现成清单发布（不加 --upload）──────────────────────
-    const dup = alreadyPublished(design);
+    const dup = alreadyPublished(expectedTitle);
     if (dup && !ALLOW_REPUBLISH) {
       console.log('  ⏭ 该设计已有成功提交记录（ID ' + dup + '），跳过以免重复上架');
       console.log('    （确实要重发：在命令后加 --allow-republish）');
@@ -215,16 +219,16 @@ function main() {
     // 【2026-09-29 修】提交报告是 submit-listing.js **写完后**父进程才可能读到，
     // 之前立刻查会出现"明明发布成功、却报发布未成功"的竞态（545 就是这么误判的）。
     // 这里改成最多等 24 秒，每 3 秒查一次。
-    let idm = publishedOk(design, startedAt - 5000);
+    let idm = publishedOk(expectedTitle, startedAt - 5000);
     for (let wait = 0; !idm && wait < 8; wait++) {
       sleepSync(3000);
-      idm = publishedOk(design, startedAt - 5000);
+      idm = publishedOk(expectedTitle, startedAt - 5000);
     }
     // 【2026-09-29 加】兜底：本地没有提交报告 **不代表没发出去**。
     // 639 就是这样：报"未成功"，其实平台已经上架，脚本重跑就多出一条重复链接。
     // 所以这里去后台按标题搜一次，搜到就视为成功（并提醒报告缺失）。
     if (!idm) {
-      const find = spawnSync(process.execPath, [path.join(HERE, 'find-item-by-title.js'), design], { encoding: 'utf8' });
+      const find = spawnSync(process.execPath, [path.join(HERE, 'find-item-by-title.js'), expectedTitle], { encoding: 'utf8' });
       const foundId = (find.stdout || '').trim().split(/\r?\n/)[0];
       if (find.status === 0 && /^\d{9,}$/.test(foundId)) {
         console.log('  ⚠️ 本地没有提交报告，但后台已存在该标题（ID ' + foundId + '）→ 视为发布成功，不再重跑');
