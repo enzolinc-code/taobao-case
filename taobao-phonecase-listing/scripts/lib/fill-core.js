@@ -62,7 +62,9 @@ function findSelectors(explicit, itemDir) {
 // 这两类错误一旦批量提交，代价是批量下架扣分，所以默认拦下来。
 // 标题 = 图片目录名 + titleSuffix（产品图片目录名就是标题前缀）。
 function effectiveTitle(item, itemDir) {
-  if (!item.titleSuffix) return item.title || '';
+  // 指定完整标题的商品优先使用 title；未指定时继续沿用“目录名 + 模板”的默认规则。
+  if (item.title) return item.title;
+  if (!item.titleSuffix) return '';
   const base = item.assetsDir
     ? path.basename(path.resolve(itemDir || process.cwd(), item.assetsDir))
     : path.basename(itemDir || process.cwd());
