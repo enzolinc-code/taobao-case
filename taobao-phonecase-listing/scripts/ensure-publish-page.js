@@ -15,7 +15,7 @@
 //   --force 无条件再开一张（正常不需要）
 
 const path = require('path');
-const { connect, sleep } = require('./lib/browser');
+const { connect, waitUntil } = require('./lib/browser');
 
 const CAT_ID = (process.argv[2] && !process.argv[2].startsWith('--') ? process.argv[2] : '150704');
 const FORCE = process.argv.includes('--force');
@@ -33,7 +33,13 @@ async function main() {
   const url = 'https://item.upload.taobao.com/sell/v2/publish.htm?catId=' + CAT_ID;
   const page = await context.newPage();
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 90000 });
-  await sleep(9000);
+  const ready = await waitUntil(
+    () => page.evaluate(() => Boolean(
+      document.querySelector('#base-card') && document.querySelector('#sale-card')
+    )).catch(() => false),
+    { timeoutMs: 30000, intervalMs: 300, minMs: 500 }
+  );
+  if (!ready.ok) console.log('⚠️ 发布页 30 秒内未完全就绪，仍继续按元素等待。');
   await page.bringToFront().catch(() => {});
   console.log('已打开发布页: ' + page.url().slice(0, 110));
   process.exit(0);

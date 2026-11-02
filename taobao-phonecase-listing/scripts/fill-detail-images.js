@@ -189,9 +189,12 @@ async function selectImagesByName(page, baseNames) {
 // ── 逐张核对（与主图同样目的）：详情图也是按名字选的，必须确认选中的是本次上传的文件 ──
 function loadUploadedMap() {
   const candidates = [
+    process.env.TAOBAO_LISTING_OUT
+      ? path.resolve(process.env.TAOBAO_LISTING_OUT, 'last-upload.json')
+      : null,
     path.resolve('_listing-work', 'last-upload.json'),
     path.resolve(__dirname, '..', '..', '_listing-work', 'last-upload.json'),
-  ];
+  ].filter(Boolean);
   for (const f of candidates) {
     if (!fs.existsSync(f)) continue;
     try {
@@ -273,6 +276,10 @@ async function main() {
     process.exit(1);
   }
   const assets = loadAssets(dir, {});
+  if (assets.issues.length) {
+    console.error('详情图素材预检失败：\n  - ' + assets.issues.join('\n  - '));
+    process.exit(1);
+  }
   if (!assets.detail.length) {
     console.error('目录里没有详情图（详情图_N.jpg）');
     process.exit(1);

@@ -62,9 +62,12 @@ function pickerOpen(page) {
 // 导致 062–064 三条链接第 5 张主图错。这道核对就是为了拦住这类错误。
 function loadUploadedMap() {
   const candidates = [
+    process.env.TAOBAO_LISTING_OUT
+      ? path.resolve(process.env.TAOBAO_LISTING_OUT, 'last-upload.json')
+      : null,
     path.resolve('_listing-work', 'last-upload.json'),
     path.resolve(__dirname, '..', '..', '_listing-work', 'last-upload.json'),
-  ];
+  ].filter(Boolean);
   for (const f of candidates) {
     if (!fs.existsSync(f)) continue;
     try {
@@ -468,14 +471,21 @@ async function main() {
     process.exit(1);
   }
   const assets = loadAssets(dir, {});
+  const relevantIssues = group === 'derive'
+    ? assets.issues.filter((issue) => !issue.startsWith('1:1 主图'))
+    : assets.issues;
+  if (relevantIssues.length) {
+    console.error('主图素材预检失败：\n  - ' + relevantIssues.join('\n  - '));
+    process.exit(1);
+  }
 
   const outRoot = path.resolve(getArg('out') || path.join(process.cwd(), '_listing-work'));
   const outDir = path.join(outRoot, 'mainfill-' + new Date().toISOString().replace(/[:.]/g, '-'));
   ensureDir(outDir);
 
   const targets = [];
-  if ((group === 'both' || group === 'main') && assets.main.length) targets.push(['main', assets.main]);
   if ((group === 'both' || group === 'main34') && assets.main34.length) targets.push(['main34', assets.main34]);
+  if ((group === 'both' || group === 'main') && assets.main.length) targets.push(['main', assets.main]);
   const wantDerive = group === 'derive';
   if (!targets.length && !wantDerive) {
     console.error('没有可填的主图');

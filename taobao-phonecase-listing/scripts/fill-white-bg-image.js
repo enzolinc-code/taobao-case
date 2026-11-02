@@ -25,6 +25,7 @@ const {
   getArg,
   findPublishPage,
   detectRiskSignals,
+  loadUploadManifest,
 } = require('./lib/browser');
 const { loadAssets } = require('./load-listing-assets');
 
@@ -52,6 +53,17 @@ async function readSlots(page) {
       filled: node.querySelectorAll('.drag-item img').length,
     };
   }, CONTAINER);
+}
+
+async function readSlotOids(page) {
+  return page.evaluate((sel) => {
+    const node = document.querySelector(sel);
+    if (!node) return [];
+    return [...node.querySelectorAll('img')].map((img) => {
+      const match = (img.currentSrc || img.src || '').match(/(O1CN[A-Za-z0-9]+)/);
+      return match ? match[1] : null;
+    });
+  }, CONTAINER).catch(() => []);
 }
 
 // 点空槽打开素材中心（这个页面对 Playwright 的 click 不认，要用 CDP 真实鼠标事件）
@@ -85,7 +97,7 @@ async function openPickerFromSlot(page, scope, client) {
   return false;
 }
 
-async function selectByName(page, name) {
+async function selectByName(page, name, oid) {
   let frame = page.frames().find((f) => f.url().includes(SELECTOR_IFRAME));
   if (!frame) return { ok: false, reason: '素材中心没出现' };
 
@@ -98,29 +110,57 @@ async function selectByName(page, name) {
   frame = page.frames().find((f) => f.url().includes(SELECTOR_IFRAME)) || frame;
 
   // 一次把整列名字读回来本地比对（比逐个候选来回问快得多）
-  const labels = await frame
-    .evaluate(() => {
+  const index = oid
+    ? await frame.evaluate((target) => {
+        const images = [...document.querySelectorAll('img')];
+        const wrappers = [...document.querySelectorAll('label.next-checkbox-wrapper')];
+        for (const img of images) {
+          if (!(img.currentSrc || img.src || '').includes(target)) continue;
+          let node = img;
+          for (let depth = 0; depth < 6 && node; depth++) {
+            node = node.parentElement;
+            if (!node) break;
+            const box = node.querySelector('label.next-checkbox-wrapper');
+            if (box) return wrappers.indexOf(box);
+          }
+        }
+        return -1;
+      }, oid).catch(() => -1)
+    : -1;
+  const labels = oid && index < 0
+    ? await frame.evaluate(() => [...document.querySelectorAll('label.next-checkbox-wrapper')]
+        .slice(0, 12)
+        .map((el) => (el.innerText || '').replace(/\s+/g, ' ').trim()))
+    : [];
+  let finalIndex = index;
+  if (finalIndex < 0 && !oid) {
+    const values = await frame.evaluate(() => {
       const out = [];
       const els = document.querySelectorAll('label.next-checkbox-wrapper');
       for (let i = 0; i < Math.min(els.length, 60); i++) {
         let node = els[i];
         let best = '';
-        for (let d = 0; d < 5 && node; d++) {
-          const t = (node.innerText || '').replace(/\s+/g, ' ').trim();
-          if (t.length > best.length && t.length < 120) best = t;
+        for (let depth = 0; depth < 5 && node; depth++) {
+          const text = (node.innerText || '').replace(/\s+/g, ' ').trim();
+          if (text.length > best.length && text.length < 120) best = text;
           node = node.parentElement;
         }
         out.push(best);
       }
       return out;
-    })
-    .catch(() => []);
-
-  const index = labels.findIndex((t) => t && t.includes(name));
-  if (index < 0) return { ok: false, reason: '素材中心里没找到 ' + name, labels: labels.slice(0, 8) };
+    }).catch(() => []);
+    finalIndex = values.findIndex((text) => text && text.includes(name));
+  }
+  if (finalIndex < 0) {
+    return {
+      ok: false,
+      reason: '素材中心里没找到 ' + (oid || name),
+      labels,
+    };
+  }
 
   const wrappers = frame.locator('label.next-checkbox-wrapper');
-  const input = wrappers.nth(index).locator('input.next-checkbox-input').first();
+  const input = wrappers.nth(finalIndex).locator('input.next-checkbox-input').first();
   if (await input.count()) {
     await input.evaluate((el) => {
       el.click();
@@ -130,7 +170,7 @@ async function selectByName(page, name) {
     await wrappers.nth(index).evaluate((el) => el.click());
   }
   await sleep(600);
-  return { ok: true, picked: name };
+  return { ok: true, picked: name, oid: oid || null };
 }
 
 // 老写法这里会去找「确定」并空转；白底图和主图一样是"实时选中"模式，先看结果。
@@ -155,6 +195,7 @@ async function settleSelection(page) {
 }
 
 async function main() {
+  const outRoot = path.resolve(getArg('out') || path.join(process.cwd(), '_listing-work'));
   const dir = getArg('dir');
   if (!dir) {
     console.error('用法: node fill-white-bg-image.js --dir <产品图片目录> [--generate]');
@@ -169,21 +210,33 @@ async function main() {
   // 代价是多花约 4 秒；要改用页面生成，加 --generate。
   const useGenerate = process.argv.includes('--generate');
 
-  // 选图规则：优先用 --file 指定的那张；否则取 SKU_ 里序号为 1 的那张（SKU_1_全包精孔软壳）
+  // 选图规则：优先用 --file；否则用 loadAssets 识别出的白底图。
+  // 标准命名取 SKU_1；抖店导出命名取 SKU1。
   let targetFile = getArg('file');
+  let targetOid = null;
   if (!useGenerate && !targetFile) {
     const assets = loadAssets(dir, {});
-    const entry = Object.entries(assets.sku || {}).find(([k]) => /^1[_\-\s]/.test(k));
-    if (!entry) {
-      console.error('目录里没有 SKU_1 开头的图，白底图没东西可放');
+    if (assets.issues.length) {
+      console.error('白底图素材预检失败：\n  - ' + assets.issues.join('\n  - '));
       process.exit(1);
     }
-    targetFile = entry[1];
+    targetFile = assets.whiteBg;
+    if (!targetFile) {
+      console.error('目录里没有可识别的白底图（标准 SKU_1 / 抖店导出 SKU1）');
+      process.exit(1);
+    }
   }
   const baseName = targetFile ? path.basename(targetFile).replace(/\.[^.]+$/, '') : '';
+  if (!useGenerate) {
+    const manifest = loadUploadManifest(outRoot);
+    targetOid = manifest.map.get(baseName) || null;
+    if (!targetOid) {
+      console.error('本次上传清单里没有白底图编号: ' + baseName);
+      process.exit(1);
+    }
+  }
   console.log(useGenerate ? '白底图：用页面「从主图生成」' : '白底图使用: ' + path.basename(targetFile));
 
-  const outRoot = path.resolve(getArg('out') || path.join(process.cwd(), '_listing-work'));
   const outDir = path.join(outRoot, 'whitebg-' + new Date().toISOString().replace(/[:.]/g, '-'));
   ensureDir(outDir);
 
@@ -267,7 +320,7 @@ async function main() {
   console.log('   素材中心就绪 ' + ready.ms + ' ms');
   mark('等内容就绪');
 
-  const picked = await selectByName(page, baseName);
+  const picked = await selectByName(page, baseName, targetOid);
   console.log('   勾选: ' + JSON.stringify(picked));
   mark('切目录+勾选');
   if (!picked.ok) {
@@ -277,6 +330,11 @@ async function main() {
   }
 
   const after = await settleSelection(page);
+  const slotOids = await readSlotOids(page);
+  if (targetOid && !slotOids.includes(targetOid)) {
+    console.error('白底图回读失败：槽位里不是本次上传的图片编号 ' + targetOid);
+    process.exit(1);
+  }
   mark('确认生效');
   const risk = await detectRiskSignals(page);
   const shot = await screenshot(page, outDir, 'after');

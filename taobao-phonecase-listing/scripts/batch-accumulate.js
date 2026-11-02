@@ -3,9 +3,9 @@
 
 // 按"分批累积 → 用清单发布"的流程连续上架一批商品（2026-09-26 定型的做法）。
 //
-// 为什么要这个脚本：限流紧的时候，"整批 21 张一次投递"必被拒，必须
+// 为什么要这个脚本：限流紧的时候，整批素材一次投递必被拒，必须
 //   ① 用 --chunk 6 小批投递、② 用 --merge-manifest 跨轮累积、
-//   ③ 凑齐 21 张后再用现成清单发布（不加 --upload，不重复上传）。
+//   ③ 凑齐本目录的全部可用素材后，再用现成清单发布（不加 --upload，不重复上传）。
 // 手工跑这两步要来回切命令、看输出，容易漏；这里把它固化，并且**一旦窗口关了就自动停**。
 //
 // 用法:
@@ -13,12 +13,13 @@
 //   node batch-accumulate.js --copy-from 1083698755183 --chunk 6 --max 6 436 437 ...
 //
 // 行为:
-//   逐条：累积上传（必要时重试 2 次）→ 清单齐 21 张才发布 → 发布成功后继续下一条；
+//   逐条：累积上传（必要时重试 2 次）→ 清单齐目标张数才发布 → 发布成功后继续下一条；
 //   若某条的上传 0/N（窗口关闭）→ 立刻停止整批（不再空耗额度）。
 
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { SKIP_RE } = require('./load-listing-assets');
 
 const HERE = __dirname;
 const ROOT = path.resolve(HERE, '..', '..');
@@ -83,6 +84,13 @@ function manifestCount(dirName) {
   }
 }
 
+function expectedUploadCount(dirPath) {
+  return fs.readdirSync(dirPath, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && /\.(jpg|jpeg|png|webp|bmp|gif)$/i.test(entry.name))
+    .filter((entry) => !SKIP_RE.test(entry.name))
+    .length;
+}
+
 // 发布是否成功：找这次运行之后新出的、标题匹配的 submit-report
 function publishedOk(design, sinceMs) {
   const dirs = fs.readdirSync(OUT).filter((d) => d.startsWith('submit-'));
@@ -142,9 +150,14 @@ function main() {
       stopped = no + ' 素材目录不存在: ' + dirPath;
       break;
     }
+    const expectedCount = expectedUploadCount(dirPath);
+    if (expectedCount < 1) {
+      stopped = no + ' 素材目录里没有可上传图片';
+      break;
+    }
 
     console.log('');
-    console.log('████ ' + no + '  ' + design + '（已累积 ' + manifestCount(design) + '/21）████');
+    console.log('████ ' + no + '  ' + design + '（已累积 ' + manifestCount(design) + '/' + expectedCount + '）████');
 
     // ── 0. 确保桌面上有一张发布页（上传步骤依赖它；提交成功后会被 submit-listing 关掉）──
     // 【2026-09-28 加】以前靠人工在批量前开一张，结果发布时流程又开一张 →
@@ -155,7 +168,7 @@ function main() {
 
     // ── 1. 累积上传（最多 3 轮：首次 + 2 次补）──────────────────
     let count = manifestCount(design);
-    for (let attempt = 0; attempt < 3 && count < 21; attempt++) {
+    for (let attempt = 0; attempt < 3 && count < expectedCount; attempt++) {
       const up = run('bulk-upload-assets.js', [
         '--dir', dirPath,
         '--with-1x1',
@@ -166,16 +179,16 @@ function main() {
       const m = up.out.match(/上传结果: 成功 (\d+)\/(\d+)/);
       count = manifestCount(design);
       console.log('  上传第 ' + (attempt + 1) + ' 轮：' + (m ? m[0] : lastLines(up.out, 1)) +
-        '，累计 ' + count + '/21');
-      if (count >= 21) break;
+        '，累计 ' + count + '/' + expectedCount);
+      if (count >= expectedCount) break;
       if (m && m[1] === '0') {
         stopped = no + '：本轮上传 0 张，窗口已关';
         break;
       }
     }
     if (stopped) break;
-    if (count < 21) {
-      stopped = no + '：累积只到 ' + count + '/21，本轮先停（下次接着累积）';
+    if (count < expectedCount) {
+      stopped = no + '：累积只到 ' + count + '/' + expectedCount + '，本轮先停（下次接着累积）';
       break;
     }
 

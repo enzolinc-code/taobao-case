@@ -7,13 +7,13 @@
 //   <out>/steps.md      给人看的编号步骤
 //   <out>/shots/*.jpg   每次点击的结果截图
 //
-// 用法：node record-flow.js [--out <目录>] [--endpoint http://127.0.0.1:9222] [--no-shots]
+// 用法：node record-flow.js [--out <目录>] [--endpoint http://127.0.0.1:9333] [--no-shots]
 // 停止：Ctrl+C（会先落盘再退出）
 
 const fs = require('fs');
 const path = require('path');
 
-const ENDPOINT = readFlag('endpoint') || process.env.REC_CDP_ENDPOINT || 'http://127.0.0.1:9222';
+const ENDPOINT = readFlag('endpoint') || process.env.REC_CDP_ENDPOINT || 'http://127.0.0.1:9333';
 const SHOTS = !process.argv.includes('--no-shots');
 const MAX_SHOTS = 800;
 const POLL_MS = 400;

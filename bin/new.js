@@ -23,12 +23,23 @@ const args = process.argv.slice(2);
 const DRY = args.includes('--dry');
 const GENERATE_ONLY = args.includes('--generate-only');
 const numIdx = args.indexOf('--numbers');
+const profileIdx = args.indexOf('--profile');
+const configIdx = args.indexOf('--config');
+const PROFILE = profileIdx >= 0 ? args[profileIdx + 1] : null;
+const CONFIG_PATH = path.resolve(
+  ROOT,
+  configIdx >= 0
+    ? args[configIdx + 1]
+    : PROFILE
+      ? path.join('config', PROFILE + '.json')
+      : path.join('config', 'shop.json')
+);
 const explicit = numIdx >= 0 ? args.slice(numIdx + 1).filter((a) => /^\d+$/.test(a)) : [];
 const count = explicit.length ? explicit.length : Number(args.find((a) => /^\d+$/.test(a)) || 6);
 
-function scan() {
-  const shop = readJson(path.join(ROOT, 'config', 'shop.json'));
+function scan(shop) {
   const designs = [];
+  const seen = new Set();
   for (const root of shop.paths.assetsRoots) {
     const dir = path.resolve(ROOT, root);
     if (!fs.existsSync(dir)) continue;
@@ -39,6 +50,8 @@ function scan() {
       const full = path.join(dir, e.name);
       const imgs = fs.readdirSync(full).filter((f) => /\.(jpg|jpeg|png|webp)$/i.test(f));
       if (!imgs.length) continue;
+      if (seen.has(e.name)) continue;
+      seen.add(e.name);
       // assetsDir 是相对「配置所在目录（商品-手机壳-XXX）」的
       const rel = path.relative(path.join(ROOT, '商品-手机壳-x'), full).split(path.sep).join('/');
       designs.push({ name: e.name, dir: full, assetsDir: rel });
@@ -47,8 +60,7 @@ function scan() {
   return { shop, designs };
 }
 
-function ledger() {
-  const shop = readJson(path.join(ROOT, 'config', 'shop.json'));
+function ledger(shop) {
   const p = path.join(ROOT, shop.paths.ledger);
   const text = fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : '';
   const listed = new Set();
@@ -68,6 +80,7 @@ function buildItem(shop, no, design) {
     catId: shop.catId,
     titleSuffix: shop.titleSuffix,
     titleGuardMode: shop.titleRule.guardMode,
+    skuIncludesWhiteBg: Boolean(shop.skuIncludesWhiteBg),
     assetsDir: design.assetsDir,
     price: shop.price,
     stock: shop.stock,
@@ -105,7 +118,7 @@ function autoCompress(targets) {
       '-NoProfile',
       '-ExecutionPolicy', 'Bypass',
       '-File', COMPRESSOR,
-      '-Designs', t.design.name,
+      '-Paths', t.design.dir,
       '-Quality', 'medium',
     ], { cwd: ROOT, stdio: 'inherit' });
 
@@ -123,8 +136,11 @@ function autoCompress(targets) {
 }
 
 function main() {
-  const { shop, designs } = scan();
-  const { listed, maxNo } = ledger();
+  const shop = readJson(CONFIG_PATH);
+  console.log('配置: ' + CONFIG_PATH + (shop.profileName ? '（' + shop.profileName + '）' : ''));
+  console.log('发布相似宝贝模板: ' + shop.copyFromItemId);
+  const { designs } = scan(shop);
+  const { listed, maxNo } = ledger(shop);
 
   let targets;
   if (explicit.length) {
@@ -181,6 +197,7 @@ function main() {
   spawnSync(process.execPath, [path.join(ROOT, '_listing-work', 'restart-pipeline.js')], { stdio: 'inherit' });
   const r = spawnSync(process.execPath, [
     path.join(SKILL, 'batch-accumulate.js'),
+    '--copy-from', String(shop.copyFromItemId),
     '--max', String(shop.batch.runMax),
     '--chunk', String(shop.batch.chunk),
     ...targets.map((t) => String(t.no)),

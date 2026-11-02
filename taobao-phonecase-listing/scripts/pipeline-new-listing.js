@@ -15,11 +15,12 @@
 //
 // 用法: node pipeline-new-listing.js --item <item.json> [--copy-from 1083698755183]
 //   [--upload]  上传素材   [--submit]  填完并提交后关闭页面
+//   [--derive-main]  改用页面裁剪生成 1:1（默认不使用，可能触发滑块）
 
 const path = require('path');
 const fs = require('fs');
 const { spawnSync } = require('child_process');
-const { connect, sleep, getArg } = require('./lib/browser');
+const { connect, getArg, waitUntil } = require('./lib/browser');
 
 const HERE = __dirname;
 
@@ -67,12 +68,21 @@ async function openCopyPage(sourceId) {
   // 兜底指定：万一"最新"判断不可靠，子步骤会按这个 URL 片段挑页（认最后一张匹配的，也就是刚开的这张）。
   process.env.TAOBAO_TARGET_PAGE_HINT = 'copyItem=true&itemId=' + encodeURIComponent(sourceId);
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
-  await sleep(9000);
+  const ready = await waitUntil(
+    () => page.evaluate(() => Boolean(
+      document.querySelector('#base-card') &&
+      document.querySelector('#sale-card') &&
+      document.querySelector('input[placeholder*="最多允许输入"]')
+    )).catch(() => false),
+    { timeoutMs: 30000, intervalMs: 300, minMs: 500 }
+  );
+  if (!ready.ok) console.log('⚠️ 复制页 30 秒内未完全就绪，仍继续按元素等待。');
   await page.bringToFront().catch(() => {});
   return page;
 }
 
 async function main() {
+  const pipelineStartedAt = new Date();
   const itemArg = getArg('item');
   if (!itemArg) {
     console.error('用法: node pipeline-new-listing.js --item <item.json> [--copy-from <源商品ID>]');
@@ -81,6 +91,12 @@ async function main() {
   const itemPath = path.resolve(itemArg);
   const item = require(itemPath);
   const dir = path.resolve(path.dirname(itemPath), item.assetsDir);
+  const outRoot = path.resolve(getArg('out') || path.join(process.cwd(), '_listing-work'));
+  process.env.TAOBAO_LISTING_OUT = outRoot;
+  const profileDir = path.join(outRoot, 'pipelines');
+  const profileFile = path.join(profileDir, path.basename(path.dirname(itemPath)) + '.json');
+  const useDeriveMain = process.argv.includes('--derive-main');
+  const useUpload1x1 = !useDeriveMain;
 
   console.log('商品配置: ' + itemPath);
   console.log('图片目录: ' + dir);
@@ -110,10 +126,9 @@ async function main() {
     //
     // 所以必须等 16 个回执全到齐再选图（此时新文件已在列表最前，按名字选中它）。
     // 个别场景想省几秒可手动调大/调小，但**不要在有同名文件的素材库里用**。
-    // --upload-1x1：走"上传 1:1 主图 + 手选"的老做法，**不调用**页面裁剪接口
+    // 默认走"上传 1:1 主图 + 手选"，**不调用**页面裁剪接口
     // （imageCutUtil/autoCutImages —— 2026-09-23 触发平台风控的就是它）。
-    // 代价：多传 5 张、多开一次素材中心，每条约多 10–15 秒。被风控期间建议用它。
-    const useUpload1x1 = process.argv.includes('--upload-1x1');
+    // 只有显式加 --derive-main 才改走裁剪生成；--upload-1x1 保留为兼容旧命令。
     const upArgs = ['--dir', dir, '--keep-picker-open'];
     if (useUpload1x1) upArgs.push('--with-1x1');
     const earlyIdx = process.argv.indexOf('--early-done-after');
@@ -141,7 +156,6 @@ async function main() {
     //（2026-09-24 踩过：当天想复核某条，清单已经被后面的探针覆盖，核对脚本只能报红）。
     // 归档成 manifests/<配置目录名>.json，配合 verify-slots.js 可以随时逐张复核。
     try {
-      const outRoot = path.resolve(getArg('out') || path.join(process.cwd(), '_listing-work'));
       const manifestDir = path.join(outRoot, 'manifests');
       fs.mkdirSync(manifestDir, { recursive: true });
       fs.copyFileSync(
@@ -157,18 +171,18 @@ async function main() {
   // 主图又是最不能出错的一项，先做完再处理标题等次要字段。
   // 标题放在主图之后，避免打字/失焦把素材中心的目录状态搅乱。
   //
-  // 【2026-09-22 起】主图只传/只选 3:4 那 5 张，1:1 用页面自带的
-  // 「从3:4主图裁剪」生成 —— 少传 5 张图、少开一次素材中心。
-  // 想恢复"1:1 也上传并手选"，把 --group 改回 both 并去掉 --derive-main，
-  // 上传步骤同时加 --with-1x1。
-  const useUpload1x1ForMain = process.argv.includes('--upload-1x1');
+  // 默认把 1:1 和 3:4 都从本次上传清单里精确选入，避开会触发风控的页面裁剪接口。
+  // 只有显式 --derive-main 才改走裁剪生成。
+  const useUpload1x1ForMain = useUpload1x1;
   steps.push(
     useUpload1x1ForMain
       ? runStep('3. 主图（1:1 + 3:4，各自上传手选；不走裁剪接口）', 'fill-main-images.js', ['--dir', dir, '--group', 'both'])
       : runStep('3. 主图（填 3:4，再由 3:4 裁出 1:1）', 'fill-main-images.js', ['--dir', dir, '--group', 'main34', '--derive-main'])
   );
   steps.push(runStep('4. 换标题', 'set-listing-title.js', ['--item', itemPath]));
-  steps.push(runStep('5. SKU 颜色图（一次多选）', 'fill-sku-color-images.js', ['--dir', dir]));
+  const skuArgs = ['--dir', dir];
+  if (item.skuIncludesWhiteBg) skuArgs.push('--include-white-sku');
+  steps.push(runStep('5. SKU 颜色图（一次多选）', 'fill-sku-color-images.js', skuArgs));
   // 这一步结束时页面常留一个要点「确定」的弹窗，不关掉会挡住下一步（详情图点不到）。
   steps.push(runStep('5b. 关闭遗留弹窗', 'dismiss-dialogs.js', []));
   steps.push(runStep('6. 详情图（一次多选）', 'fill-detail-images.js', ['--dir', dir]));
@@ -206,12 +220,31 @@ async function main() {
   }
   console.log('  合计 ' + total + ' 秒');
   console.log('');
+  const allOk = steps.every((step) => step.ok);
   console.log(
-    process.argv.includes('--submit')
-      ? '已完成全流程（含提交）。'
-      : '还差最后一步：加 --submit 跑提交（或手动点）。'
+    allOk
+      ? (process.argv.includes('--submit') ? '已完成全流程（含提交）。' : '还差最后一步：加 --submit 跑提交（或手动点）。')
+      : '流程未完成：前面有失败步骤，未提交商品。'
   );
-  process.exit(steps.every((s) => s.ok) ? 0 : 1);
+  fs.mkdirSync(profileDir, { recursive: true });
+  const elapsedSeconds = Math.round((Date.now() - pipelineStartedAt.getTime()) / 1000);
+  fs.writeFileSync(
+    profileFile,
+    JSON.stringify({
+      item: itemPath,
+      assetsDir: dir,
+      startedAt: pipelineStartedAt.toISOString(),
+      finishedAt: new Date().toISOString(),
+      endpoint: process.env.TAOBAO_CDP_ENDPOINT || 'http://127.0.0.1:9333',
+      totalSeconds: elapsedSeconds,
+      stepSecondsTotal: total,
+      ok: allOk,
+      steps,
+    }, null, 2) + '\n',
+    'utf8'
+  );
+  console.log('  性能报告: ' + profileFile);
+  process.exit(allOk ? 0 : 1);
 }
 
 main().catch((err) => {

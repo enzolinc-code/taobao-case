@@ -9,13 +9,52 @@ const path = require('path');
 const { getArg, readJson } = require('./lib/browser');
 const modelRegistry = require('./lib/model-registry');
 
-// 「主图3比4_」必须在「主图_」之前匹配（虽然 主图3比4_01 并不以 主图_ 开头，但顺序明确更稳）
+// 同时支持两套命名：
+//   标准线稿库：主图_ / 主图3比4_ / SKU_ / 详情图_
+//   抖店导出库：800x800- / 750x1000- / SKU1..4 / 详情1..N
+// 旧库继续可用；新导出的商品目录不再需要先批量改名。
 const GROUPS = [
-  { key: 'main34', prefix: '主图3比4_', label: '3:4 主图', max: 5 },
-  { key: 'main', prefix: '主图_', label: '1:1 主图', max: 5, required: true },
-  { key: 'sku', prefix: 'SKU_', label: 'SKU 颜色图' },
-  { key: 'detail', prefix: '详情图_', label: '详情页图', required: true },
+  {
+    key: 'main34',
+    label: '3:4 主图',
+    max: 5,
+    required: true,
+    aliases: [
+      { scheme: 'legacy', re: /^主图3比4_(\d+)\.[^.]+$/i },
+      { scheme: 'taobao-export', re: /^750x1000-(\d+)\.[^.]+$/i },
+    ],
+  },
+  {
+    key: 'main',
+    label: '1:1 主图',
+    max: 5,
+    required: true,
+    aliases: [
+      { scheme: 'legacy', re: /^主图_(\d+)\.[^.]+$/i },
+      { scheme: 'taobao-export', re: /^800x800-(\d+)\.[^.]+$/i },
+    ],
+  },
+  {
+    key: 'sku',
+    label: 'SKU 颜色图',
+    aliases: [
+      { scheme: 'legacy', re: /^SKU_(.+)\.[^.]+$/i },
+      { scheme: 'taobao-export', re: /^SKU(\d+)\.[^.]+$/i },
+    ],
+  },
+  {
+    key: 'detail',
+    label: '详情页图',
+    max: 8,
+    required: true,
+    aliases: [
+      { scheme: 'legacy', re: /^详情图_(\d+)\.[^.]+$/i },
+      { scheme: 'taobao-export', re: /^详情(\d+)\.[^.]+$/i },
+    ],
+  },
 ];
+
+const SKIP_RE = /^(?:0?删除|_)/i;
 
 const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.webp']);
 
@@ -24,6 +63,23 @@ function naturalSort(a, b) {
   const numB = Number((b.match(/(\d+)(?=\.[^.]+$)/) || [])[1] || 0);
   if (numA !== numB) return numA - numB;
   return a.localeCompare(b, 'zh-CN');
+}
+
+function classify(name) {
+  for (const group of GROUPS) {
+    for (const alias of group.aliases) {
+      const match = name.match(alias.re);
+      if (match) {
+        return {
+          group,
+          scheme: alias.scheme,
+          value: match[1],
+          ordinal: /^\d+$/.test(match[1]) ? Number(match[1]) : null,
+        };
+      }
+    }
+  }
+  return null;
 }
 
 // 颜色轴：优先找名为「颜色分类」的轴，否则取取值最少的那个轴
@@ -43,7 +99,17 @@ function loadAssets(dir, options = {}) {
   const root = path.resolve(dir);
   const issues = [];
   const warnings = [];
-  const result = { dir: root, folderName: path.basename(root), main: [], main34: [], sku: {}, detail: [], skuUnmatched: [] };
+  const result = {
+    dir: root,
+    folderName: path.basename(root),
+    namingScheme: null,
+    main: [],
+    main34: [],
+    sku: {},
+    detail: [],
+    whiteBg: null,
+    skuUnmatched: [],
+  };
 
   if (!fs.existsSync(root)) {
     return { ...result, issues: ['找不到目录: ' + root], warnings };
@@ -60,57 +126,93 @@ function loadAssets(dir, options = {}) {
 
   const colorValues = options.colors || null;
   const matchedColors = new Set();
+  const skuCandidates = [];
+  const schemes = new Set();
 
   for (const name of files) {
-    const group = GROUPS.find((g) => name.startsWith(g.prefix));
-    if (!group) {
-      warnings.push('无法归类，文件名不是四类前缀之一: ' + name);
+    if (SKIP_RE.test(name)) continue;
+    const match = classify(name);
+    if (!match) {
+      warnings.push('无法归类，文件名不符合当前两套命名方案: ' + name);
       continue;
     }
+    const { group, scheme, value, ordinal } = match;
+    schemes.add(scheme);
     const full = path.join(root, name);
 
     if (group.key === 'sku') {
-      const color = name.slice(group.prefix.length).replace(/\.[^.]+$/, '');
-      if (!color) {
-        warnings.push('SKU 图没有颜色名: ' + name);
-        continue;
-      }
-      // 两种命名都支持：
-      //   1) SKU_软壳全包（亮面）.jpg      —— 文件名就是颜色值（优先）
-      //   2) SKU_1_全包精孔软壳.jpg        —— 开头序号，对应颜色轴里的第几个
-      let target = color;
-      if (options.colors && options.colors.length && !options.colors.includes(color)) {
-        const ordinal = Number((color.match(/^(\d+)/) || [])[1]);
-        if (ordinal >= 1 && ordinal <= options.colors.length) {
-          target = options.colors[ordinal - 1];
-          warnings.push('SKU 图按序号对应：「' + color + '」→ 第 ' + ordinal + ' 个颜色「' + target + '」');
-        }
-      }
-      if (result.sku[target]) warnings.push('颜色「' + target + '」有多张 SKU 图，只用第一张: ' + name);
-      else result.sku[target] = full;
-      matchedColors.add(target);
+      skuCandidates.push({ name, full, scheme, value, ordinal });
     } else {
-      result[group.key].push(full);
+      result[group.key].push({ name, full, ordinal });
     }
   }
 
   for (const group of GROUPS) {
     if (group.key === 'sku') continue;
-    const list = result[group.key];
+    const list = result[group.key].sort((left, right) => naturalSort(left.name, right.name));
+    // 抖店导出目录的详情图数量会随批次变化（当前已见 10、11 张）；
+    // 对这类目录不截断，避免静默漏掉详情11.jpg。
+    const max = group.key === 'detail' && schemes.has('taobao-export') ? Infinity : group.max;
     if (group.required && !list.length) issues.push(group.label + ' 一张都没有（必填）');
-    if (group.max && list.length > group.max) {
-      const dropped = list.slice(group.max).map((f) => path.basename(f));
+    if (max && list.length > max) {
+      const dropped = list.slice(max).map((item) => item.name);
       warnings.push(
-        group.label + ' 有 ' + list.length + ' 张，超过上限 ' + group.max +
-          ' 张，只取前 ' + group.max + ' 张；未使用: ' + dropped.join('、')
+        group.label + ' 有 ' + list.length + ' 张，超过上限 ' + max +
+          ' 张，只取前 ' + max + ' 张；未使用: ' + dropped.join('、')
       );
-      result[group.key] = list.slice(0, group.max);
+      result[group.key] = list.slice(0, max).map((item) => item.full);
+    } else {
+      result[group.key] = list.map((item) => item.full);
     }
+  }
+
+  result.namingScheme = schemes.size === 1 ? [...schemes][0] : [...schemes].join('+') || null;
+  if (schemes.size > 1) {
+    issues.push('同一目录混用了多套图片命名：' + [...schemes].join(' + '));
+  }
+
+  const sortedSku = skuCandidates.sort((left, right) => naturalSort(left.name, right.name));
+  if (schemes.has('taobao-export')) {
+    const first = sortedSku.find((item) => item.ordinal === 1);
+    result.whiteBg = first ? first.full : null;
+    for (const item of sortedSku) {
+      if (item.ordinal === 1 && !options.includeWhiteBgAsSku) continue;
+      const colorIndex = item.ordinal >= 1
+        ? item.ordinal - (options.includeWhiteBgAsSku ? 1 : 2)
+        : -1;
+      const target = colorValues && colorValues[colorIndex]
+        ? colorValues[colorIndex]
+        : String(item.ordinal || item.value);
+      if (result.sku[target]) {
+        warnings.push('颜色「' + target + '」有多张 SKU 图，只用第一张: ' + item.name);
+      } else {
+        result.sku[target] = item.full;
+      }
+      matchedColors.add(target);
+    }
+  } else {
+    for (const item of sortedSku) {
+      let target = item.value;
+      if (colorValues && colorValues.length && !colorValues.includes(target)) {
+        const ordinal = Number((target.match(/^(\d+)/) || [])[1]);
+        if (ordinal >= 1 && ordinal <= colorValues.length) {
+          target = colorValues[ordinal - 1];
+          warnings.push('SKU 图按序号对应：「' + item.value + '」→ 第 ' + ordinal + ' 个颜色「' + target + '」');
+        }
+      }
+      if (result.sku[target]) {
+        warnings.push('颜色「' + target + '」有多张 SKU 图，只用第一张: ' + item.name);
+      } else {
+        result.sku[target] = item.full;
+      }
+      matchedColors.add(target);
+    }
+    result.whiteBg = Object.values(result.sku)[0] || null;
   }
 
   if (colorValues && colorValues.length) {
     for (const color of colorValues) {
-      if (!result.sku[color]) warnings.push('颜色「' + color + '」没有 SKU 图，页面上的颜色图会留空');
+      if (!result.sku[color]) issues.push('颜色「' + color + '」没有 SKU 图');
     }
     for (const color of matchedColors) {
       if (!colorValues.includes(color)) {
@@ -150,6 +252,7 @@ function main() {
 
   console.log('目录: ' + result.dir);
   console.log('标题前缀（目录名）: ' + result.folderName);
+  console.log('命名方案: ' + (result.namingScheme || '未识别'));
   if (colors) console.log('颜色轴取值: ' + colors.join(' / '));
   console.log('');
   console.log('1:1 主图  : ' + result.main.length + ' 张');
@@ -160,6 +263,7 @@ function main() {
   for (const [color, file] of Object.entries(result.sku)) {
     console.log('    ' + color + ' → ' + path.basename(file));
   }
+  if (result.whiteBg) console.log('白底图    : ' + path.basename(result.whiteBg));
   console.log('详情图    : ' + result.detail.length + ' 张');
   result.detail.forEach((file) => console.log('    ' + path.basename(file)));
 
@@ -190,4 +294,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { loadAssets, GROUPS, naturalSort };
+module.exports = { loadAssets, GROUPS, naturalSort, classify, SKIP_RE };

@@ -1,10 +1,14 @@
 {
   "_说明": "【图片命名规格】每个素材目录必须满足下面的规则；bin/check.js 会逐条校验，不合规就报错停手。",
-  "_实测总量": "每个目录 21 张可用图 + 2 张『删除』标记图 = 23 个文件（2026-09 批次的实际格式）。",
+  "_实测总量": "标准库 21 张可用图；抖店导出库 24 张可用图。两套命名均由 bin/check.js 自动识别。",
+  "_supportedSchemes": {
+    "legacy": "主图_ / 主图3比4_ / SKU_ / 详情图_",
+    "taobao-export": "800x800- / 750x1000- / SKU1..N / 详情1..N"
+  },
 
   "main1x1": {
     "title": "1:1 主图（第 1~5 张）",
-    "pattern": "^主图_(\\d+)\\.(jpg|jpeg|png|webp)$",
+    "pattern": "^(?:主图_(\\d+)|800x800-(\\d+))\\.(jpg|jpeg|png|webp)$",
     "count": 5,
     "order": "按数字升序",
     "_坑": "必须用手选这 5 张；走页面「从 3:4 主图裁剪生成 1:1」会触发平台滑块验证。"
@@ -12,15 +16,20 @@
 
   "main3x4": {
     "title": "3:4 主图（第 1~5 张）",
-    "pattern": "^主图3比4_(\\d+)\\.(jpg|jpeg|png|webp)$",
+    "pattern": "^(?:主图3比4_(\\d+)|750x1000-(\\d+))\\.(jpg|jpeg|png|webp)$",
     "count": 5,
     "order": "按数字升序"
   },
 
   "sku": {
     "title": "SKU 颜色图（3 张，顺序即页面颜色顺序）",
-    "pattern": "^SKU_(\\d+)_(.+)\\.(jpg|jpeg|png|webp)$",
+    "pattern": "^(?:SKU_(.+)|SKU(\\d+))\\.(jpg|jpeg|png|webp)$",
     "count": 3,
+    "countsByScheme": {
+      "legacy": 3,
+      "taobao-export": 3
+    },
+    "_taobao-export说明": "SKU1 默认同时用作白底图；SKU2..N 依次对应颜色轴。",
     "order": [
       "SKU_1_全包精孔软壳",
       "SKU_2_磨砂大孔二合一",
@@ -31,19 +40,23 @@
 
   "detail": {
     "title": "详情图（8 张）",
-    "pattern": "^详情图_(\\d+)\\.(jpg|jpeg|png|webp)$",
+    "pattern": "^(?:详情图_(\\d+)|详情(\\d+))\\.(jpg|jpeg|png|webp)$",
     "count": 8,
+    "countsByScheme": {
+      "legacy": 8,
+      "taobao-export": ">=8，按目录实际数量全部使用"
+    },
     "order": "按数字升序",
     "_要求": "高/宽 ≤ 2，建议宽度 ≥1440 像素（平台提示，超出会被裁剪）。"
   },
 
   "skip": {
     "title": "明确不要的图",
-    "pattern": "^删除",
+    "pattern": "^(?:0?删除|_)",
     "count": 2,
     "_说明": "文件名以「删除」开头的图会被上传脚本自动跳过；这是素材方标记「这张不要」的约定。数量不强制。"
   },
 
   "totalUsable": 21,
-  "_totalUsable说明": "5 + 5 + 3 + 8 = 21，每条链接固定上传 21 张。"
+  "_totalUsable说明": "legacy = 5 + 5 + 3 + 8 = 21；taobao-export = 5 + 5 + 4（SKU1 白底 + 3 颜色）+ 全部详情图（至少 8 张）。"
 }

@@ -29,8 +29,8 @@ const {
 } = require('./lib/browser');
 
 const IMAGE_EXT = /\.(jpg|jpeg|png|webp|bmp|gif)$/i;
-// 这些前缀不传：删除*（用户标记的废图），说明文件
-const SKIP_PREFIX = ['删除', '_'];
+// 这些前缀不传：删除* / 0删除*（用户标记的废图），说明文件
+const SKIP_RE = /^(?:0?删除|_)/i;
 
 const SELECTOR_IFRAME = 'sucai-selector-ng';
 
@@ -105,9 +105,12 @@ async function main() {
   let files = fs
     .readdirSync(root)
     .filter((name) => IMAGE_EXT.test(name))
-    .filter((name) => !SKIP_PREFIX.some((prefix) => name.startsWith(prefix)))
-    // 默认跳过 1:1 主图（主图_1.jpg … 主图_5.jpg）；注意别误伤 主图3比4_01.jpg
-    .filter((name) => process.argv.includes('--with-1x1') || !/^主图_\d/.test(name))
+    .filter((name) => !SKIP_RE.test(name))
+    // 默认跳过 1:1 主图；兼容标准命名和抖店导出命名。
+    .filter((name) =>
+      process.argv.includes('--with-1x1') ||
+      (!/^主图_\d/i.test(name) && !/^800x800-\d/i.test(name))
+    )
     .map((name) => path.join(root, name));
   const limit = Number(getArg('limit') || 0);
   if (limit > 0) files = files.slice(0, limit);

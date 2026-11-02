@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const DEFAULT_ENDPOINT = process.env.TAOBAO_CDP_ENDPOINT || 'http://127.0.0.1:9222';
+const DEFAULT_ENDPOINT = process.env.TAOBAO_CDP_ENDPOINT || 'http://127.0.0.1:9333';
 
 // Playwright 随 Codex 运行时提供。若装在别处，用 TAOBAO_SKILL_NODE_MODULES 指向对应的 node_modules。
 const NODE_MODULES_CANDIDATES = [
@@ -135,7 +135,7 @@ async function pickerShowsOurFiles(page, frameUrlPart = 'sucai-selector-ng') {
   return frame
     .evaluate(() => {
       const txt = document.body ? document.body.innerText : '';
-      return /(主图3比4_\d|主图_\d|SKU_\d|详情图_\d)/.test(txt);
+      return /(主图3比4_\d|主图_\d|SKU_\d|详情图_\d|750x1000-\d|800x800-\d|SKU\d+|详情\d+)/.test(txt);
     })
     .catch(() => false);
 }
@@ -206,8 +206,12 @@ function searchKeywordFor(names) {
   const n0 = String((names && names[0]) || '');
   if (n0.startsWith('主图3比4')) return '主图3比4_';
   if (n0.startsWith('主图')) return '主图_';
-  if (n0.startsWith('SKU')) return 'SKU_';
-  if (n0.startsWith('详情图')) return '详情图_';
+  if (/^750x1000-\d/i.test(n0)) return '750x1000-';
+  if (/^800x800-\d/i.test(n0)) return '800x800-';
+  if (/^SKU_/i.test(n0)) return 'SKU_';
+  if (/^SKU\d+/i.test(n0)) return 'SKU';
+  if (/^详情图_/i.test(n0)) return '详情图_';
+  if (/^详情\d+/i.test(n0)) return '详情';
   return n0;
 }
 
@@ -480,6 +484,27 @@ function getPath(obj, dotted) {
     .reduce((acc, key) => (acc == null ? acc : acc[key]), obj);
 }
 
+// 读取本次上传清单。值为文件名（不含扩展名）→ 素材中心图片编号 O1CN...
+function loadUploadManifest(outRoot) {
+  const base = path.resolve(outRoot || path.join(process.cwd(), '_listing-work'));
+  const candidates = [path.join(base, 'last-upload.json')];
+  for (const file of candidates) {
+    if (!fs.existsSync(file)) continue;
+    try {
+      const json = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const map = new Map();
+      for (const item of json.files || []) {
+        if (!item || !item.file || !item.oid) continue;
+        map.set(String(item.file).replace(/\.[^.]+$/, ''), item.oid);
+      }
+      if (map.size) return { map, file, at: json.at || null };
+    } catch {
+      // 尝试下一个候选清单。
+    }
+  }
+  return { map: new Map(), file: null, at: null };
+}
+
 // 风控信号：命中任意一条就停止当天批次，交真人处理，不要重试硬闯。
 const RISK_PATTERNS = [
   { id: 'captcha', re: /拖动滑块|滑块验证|请完成验证|点击完成验证|安全验证|验证码/ },
@@ -544,6 +569,7 @@ module.exports = {
   readJson,
   getArg,
   getPath,
+  loadUploadManifest,
   detectRiskSignals,
   readErrorMarkers,
 };

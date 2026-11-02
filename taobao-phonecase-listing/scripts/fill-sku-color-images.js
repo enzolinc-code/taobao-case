@@ -33,6 +33,7 @@ const {
   getArg,
   findPublishPage,
   detectRiskSignals,
+  loadUploadManifest,
 } = require('./lib/browser');
 const { loadAssets } = require('./load-listing-assets');
 
@@ -115,7 +116,7 @@ async function readColorImages(page) {
 }
 
 // 素材中心：切「全部图片」→ 按文件名一次勾选多张 → 点确定
-async function pickImagesInMaterialCenter(page, baseNames) {
+async function pickImagesInMaterialCenter(page, baseNames, uploadMap) {
   let frame = page.frames().find((f) => f.url().includes(SELECTOR_IFRAME));
   if (!frame) return { ok: false, reason: '素材中心没出现', picked: [], missing: baseNames };
 
@@ -130,32 +131,31 @@ async function pickImagesInMaterialCenter(page, baseNames) {
   const picked = [];
   const missing = [];
   for (const name of baseNames) {
-    let index = -1;
-    let wrappers = frame.locator('label.next-checkbox-wrapper');
-    const total = await wrappers.count();
-    for (let i = 0; i < Math.min(total, 40); i++) {
-      const text = await wrappers
-        .nth(i)
-        .evaluate((el) => {
-          let node = el;
-          let best = '';
-          for (let d = 0; d < 5 && node; d++) {
-            const t = (node.innerText || '').replace(/\s+/g, ' ').trim();
-            if (t.length > best.length && t.length < 120) best = t;
-            node = node.parentElement;
-          }
-          return best;
-        })
-        .catch(() => '');
-      if (text && text.includes(name)) {
-        index = i;
-        break;
-      }
-    }
-    if (index < 0) {
-      missing.push(name);
+    const oid = uploadMap.get(name);
+    if (!oid) {
+      missing.push(name + '(清单里没有)');
       continue;
     }
+    const index = await frame.evaluate((target) => {
+      const images = [...document.querySelectorAll('img')];
+      const wrappers = [...document.querySelectorAll('label.next-checkbox-wrapper')];
+      for (const img of images) {
+        if (!(img.currentSrc || img.src || '').includes(target)) continue;
+        let node = img;
+        for (let depth = 0; depth < 6 && node; depth++) {
+          node = node.parentElement;
+          if (!node) break;
+          const box = node.querySelector('label.next-checkbox-wrapper');
+          if (box) return wrappers.indexOf(box);
+        }
+      }
+      return -1;
+    }, oid).catch(() => -1);
+    if (index < 0) {
+      missing.push(name + '(编号 ' + oid + ' 没找到)');
+      continue;
+    }
+    let wrappers = frame.locator('label.next-checkbox-wrapper');
     const input = wrappers.nth(index).locator('input.next-checkbox-input').first();
     if (await input.count()) {
       await input.evaluate((el) => {
@@ -191,6 +191,132 @@ async function pickImagesInMaterialCenter(page, baseNames) {
   return { ok: missing.length === 0, picked, missing, confirmed: confirmed || '未找到确认按钮' };
 }
 
+async function ensureSkuDrawer(page) {
+  let open = await drawerOpenNow(page);
+  if (open) return true;
+  const settingsButton = page.locator('.sku-decouple-message button').first();
+  if (!(await settingsButton.count())) return false;
+  await settingsButton.scrollIntoViewIfNeeded().catch(() => {});
+  await settingsButton.click().catch(() => {});
+  const ready = await waitUntil(() => drawerOpenNow(page), {
+    timeoutMs: 12000,
+    intervalMs: 400,
+    minMs: 500,
+  });
+  return ready.ok;
+}
+
+// 新版 DUO SKU 抽屉：四个颜色缩略图各自右键 → 替换 → 素材中心选单张。
+async function fillDuoRowImages(page, baseNames, uploadMap) {
+  if (!(await ensureSkuDrawer(page))) {
+    return { ok: false, reason: 'DUO SKU 抽屉没有打开', picked: [], missing: baseNames };
+  }
+  const entries = page.locator('div.next-drawer li.has-upload-img .sell-color-option-image-upload');
+  const entryCount = await entries.count();
+  if (entryCount !== baseNames.length) {
+    return {
+      ok: false,
+      reason: 'DUO 颜色图片入口 ' + entryCount + ' 个，与目标图片 ' + baseNames.length + ' 张不一致',
+      picked: [],
+      missing: baseNames,
+    };
+  }
+
+  const picked = [];
+  const problems = [];
+  for (let index = 0; index < baseNames.length; index++) {
+    const name = baseNames[index];
+    const oid = uploadMap.get(name);
+    if (!oid) {
+      problems.push(name + ' 不在本次上传清单里');
+      continue;
+    }
+    const entry = entries.nth(index);
+    await entry.scrollIntoViewIfNeeded().catch(() => {});
+    const box = await entry.boundingBox();
+    if (!box) {
+      problems.push(name + ' 的缩略图没有可点击坐标');
+      continue;
+    }
+    await page.mouse.click(
+      Math.round(box.x + box.width / 2),
+      Math.round(box.y + box.height / 2),
+      { button: 'right' }
+    );
+    await sleep(500);
+    const replace = page.locator('.sell-component-material-item-media-operator li')
+      .filter({ hasText: /^替换$/ })
+      .first();
+    if (!(await replace.count()) || !(await replace.isVisible().catch(() => false))) {
+      problems.push(name + ' 没有出现“替换”菜单');
+      await page.keyboard.press('Escape').catch(() => {});
+      continue;
+    }
+    await replace.click();
+    const openPicker = await waitUntil(() => pickerOpen(page), {
+      timeoutMs: 10000,
+      intervalMs: 300,
+      minMs: 500,
+    });
+    if (!openPicker.ok) {
+      problems.push(name + ' 打开素材中心超时');
+      continue;
+    }
+    const contentReady = await waitForPickerContent(page, { timeoutMs: 8000 });
+    if (!contentReady.ok) {
+      problems.push(name + ' 素材中心内容加载超时');
+    }
+    const result = await pickImagesInMaterialCenter(page, [name], uploadMap);
+    if (!result.ok) {
+      problems.push(name + ' 选图失败: ' + (result.missing || []).join(','));
+      continue;
+    }
+    picked.push({ name, oid });
+  }
+
+  if (!problems.length) {
+    const confirmCreate = page.locator('div.next-drawer.next-drawer-right button')
+      .filter({ hasText: /确认创建/ })
+      .first();
+    if (!(await confirmCreate.count()) || !(await confirmCreate.isVisible().catch(() => false))) {
+      problems.push('没有找到“确认创建”按钮');
+    } else {
+      await confirmCreate.click();
+      const closed = await waitUntil(async () => !(await drawerOpenNow(page)), {
+        timeoutMs: 12000,
+        intervalMs: 300,
+        minMs: 500,
+      });
+      if (!closed.ok) problems.push('点击“确认创建”后抽屉未关闭');
+    }
+  }
+
+  if (!problems.length) {
+    const reopened = await ensureSkuDrawer(page);
+    if (!reopened) {
+      problems.push('确认创建后无法重新打开 SKU 抽屉');
+    } else {
+      const actualOids = await page.evaluate(() =>
+        [...document.querySelectorAll('div.next-drawer li.has-upload-img img')].map((image) => {
+          const match = (image.currentSrc || image.src || '').match(/(O1CN[A-Za-z0-9]+)/);
+          return match ? match[1] : null;
+        })
+      ).catch(() => []);
+      for (let index = 0; index < picked.length; index++) {
+        if (actualOids[index] !== picked[index].oid) {
+          problems.push(picked[index].name + ' 抽屉回读编号不一致');
+        }
+      }
+    }
+  }
+  return {
+    ok: problems.length === 0,
+    picked,
+    missing: problems,
+    confirmed: problems.length ? null : '4 行逐张替换并回读通过',
+  };
+}
+
 async function main() {
   const dir = getArg('dir');
   if (!dir) {
@@ -198,15 +324,25 @@ async function main() {
     process.exit(1);
   }
   const dryRun = process.argv.includes('--dry-run');
-  const assets = loadAssets(dir, {});
+  const outRoot = path.resolve(getArg('out') || path.join(process.cwd(), '_listing-work'));
+  const includeWhiteSku = process.argv.includes('--include-white-sku');
+  const assets = loadAssets(dir, { includeWhiteBgAsSku: includeWhiteSku });
+  if (assets.issues.length) {
+    console.error('SKU 颜色图预检失败：\n  - ' + assets.issues.join('\n  - '));
+    process.exit(1);
+  }
   const colors = Object.keys(assets.sku);
   if (!colors.length) {
     console.error('目录里没有 SKU_ 开头的颜色图');
     process.exit(1);
   }
   const baseNames = colors.map((c) => path.basename(assets.sku[c]).replace(/\.[^.]+$/, ''));
+  const manifest = loadUploadManifest(outRoot);
+  if (!manifest.map.size) {
+    console.error('没有可用的本次上传清单，拒绝按文件名猜 SKU 色图');
+    process.exit(1);
+  }
 
-  const outRoot = path.resolve(getArg('out') || path.join(process.cwd(), '_listing-work'));
   const outDir = path.join(outRoot, 'sku-color-' + new Date().toISOString().replace(/[:.]/g, '-'));
   ensureDir(outDir);
 
@@ -222,6 +358,22 @@ async function main() {
   const before = await readColorImages(page);
   console.log('替换前颜色图: ' + JSON.stringify(before));
   console.log('要放入 ' + baseNames.length + ' 张: ' + baseNames.join(', '));
+
+  const duoRowEditor = await page.evaluate(() =>
+    document.querySelectorAll('div.next-drawer li.has-upload-img').length > 0 &&
+    !document.querySelector('#struct-p-1627207')
+  ).catch(() => false);
+  if (duoRowEditor || (includeWhiteSku && baseNames.length === 4)) {
+    const picked = await fillDuoRowImages(page, baseNames, manifest.map);
+    console.log('DUO 行内选图结果: ' + JSON.stringify(picked));
+    if (!picked.ok) {
+      await closeDrawer(page);
+      process.exit(1);
+    }
+    await closeDrawer(page);
+    console.log('DUO SKU 四行图片已替换并回读通过。');
+    process.exit(0);
+  }
 
   // 第 1 步：确保抽屉开着。
   // 注意：不要先按 Escape —— 抽屉可能已经开着（上一次运行留下的），Escape 会把它关掉。
@@ -341,7 +493,7 @@ async function main() {
   if (!skuContentReady.ok) console.log('   ⚠️ 素材中心内容等超时了，仍继续');
 
   // 第 4 步：素材中心里一次勾选全部颜色图
-  const picked = await pickImagesInMaterialCenter(page, baseNames);
+  const picked = await pickImagesInMaterialCenter(page, baseNames, manifest.map);
       console.log('选图结果: ' + JSON.stringify(picked));
       if (!picked.picked.length) {
         console.log('截图: ' + (await screenshot(page, outDir, 'pick-failed', { always: true })));
