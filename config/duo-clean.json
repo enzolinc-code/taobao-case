@@ -1,0 +1,58 @@
+{
+  "_说明": "临时 DUO 干净子集：只扫描商品图片_DY 中四色 SKU 完整的素材，避开 K 盘测试图中缺 SKU4 的目录。",
+  "profileName": "duo-clean",
+  "skuIncludesWhiteBg": true,
+  "colorValues": [
+    "【碳纤纹不带磁吸】",
+    "【碳纤纹带磁吸】",
+    "【电镀银不带磁吸】",
+    "【电镀银带磁吸】"
+  ],
+  "catId": "150704",
+  "copyFromItemId": "1095093943437",
+  "titleSuffix": "适用于苹果duo折叠手机壳磁吸新款原创iphone duo肤感磨砂玻璃保护壳可爱巨好看手机外壳",
+  "titleRule": {
+    "maxWeight": 100,
+    "designNameMaxWeight": 19,
+    "guardMode": "warn"
+  },
+  "price": 19.8,
+  "stock": 200,
+  "outerId": "PC-DUO",
+  "outerIdPattern": "{prefix}-{适用手机型号.code}-{颜色分类.code}",
+  "attributes": {
+    "工艺技术": "热转印",
+    "款式": "保护壳",
+    "定制服务": "不支持定制服务",
+    "适用手机机型": "Apple/苹果"
+  },
+  "axes": {
+    "颜色分类": [
+      "【碳纤纹不带磁吸】",
+      "【碳纤纹带磁吸】",
+      "【电镀银不带磁吸】",
+      "【电镀银带磁吸】"
+    ],
+    "适用手机型号": {
+      "fromRegistry": "config/models.json",
+      "axis": "适用手机型号"
+    }
+  },
+  "logistics": {
+    "deliveryTime": "48小时内发货",
+    "publishTiming": "放入仓库"
+  },
+  "batch": {
+    "runMax": 6,
+    "chunk": 6,
+    "retryOnFail": 1
+  },
+  "paths": {
+    "assetsRoots": [
+      "商品图片_DY"
+    ],
+    "itemDirPrefix": "商品-手机壳-",
+    "ledger": "上架台账.md",
+    "workDir": "_listing-work"
+  }
+}

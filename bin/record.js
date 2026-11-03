@@ -7,6 +7,7 @@
 //   node bin/record.js --since 630                 # 只回收 + 重建清单 + 打印台账行
 //   node bin/record.js --since 630 --write         # 顺带把台账行写进 上架台账.md
 //   node bin/record.js --since 630 --write --push  # 再 git 提交并推送
+//   node bin/record.js --since 630 --write --config config/duo-clean.json
 
 const fs = require('fs');
 const path = require('path');
@@ -24,13 +25,14 @@ const SINCE = argOf('--since');
 const WRITE = has('--write');
 const PUSH = has('--push');
 const MINUTES = argOf('--minutes', '300');
+const CONFIG_REL = argOf('--config', path.join('config', 'shop.json'));
 
 if (!SINCE) {
   console.error('用法: node bin/record.js --since <起始编号> [--write] [--push]');
   process.exit(1);
 }
 
-const shop = readJson(path.join(ROOT, 'config', 'shop.json'));
+const shop = readJson(path.join(ROOT, CONFIG_REL));
 const ledgerPath = path.join(ROOT, shop.paths.ledger);
 
 // 1) 回收 ID
@@ -38,6 +40,7 @@ const collect = spawnSync(process.execPath, [
   path.join(ROOT, shop.paths.workDir, 'collect-submit-ids.js'),
   '--since', String(SINCE),
   '--minutes', String(MINUTES),
+  '--config', CONFIG_REL,
   '--md',
 ], { encoding: 'utf8' });
 const out = (collect.stdout || '') + (collect.stderr || '');

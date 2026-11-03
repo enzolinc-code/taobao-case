@@ -262,17 +262,11 @@ async function main() {
     ' 个颜色分组（每组 ' + expectedPerColor + ' 行）'
   );
 
-  const before = await readProgress(page);
-  const focused = await focusedRowIndex(page);
-  let startIndex = 0;
-  if (before.filled >= rowCount) {
-    startIndex = rowCount;
-  } else if (before.filled === focused) {
-    startIndex = Math.max(0, focused);
-  }
-  if (before.filled > 0) {
-    console.log('  检测到已完成 ' + before.filled + '/' + rowCount + '，从第 ' + (startIndex + 1) + ' 行继续');
-  }
+  // 弹窗里的进度会把模板自带图片也算成“已填充”。DUO 复制页因此常显示
+  // 4/4，但表格实际仍是模板 OID；不能据此跳过替换，必须每行按本次图片
+  // 强制重选，并在确认后以表格 OID 回读作为唯一成功判据。
+  const startIndex = 0;
+  console.log('  忽略模板既有填充进度，逐行强制替换 ' + rowCount + ' 行');
 
   const prepared = await prepareImages(page, baseNames, expectedOids);
   if (!prepared.ok) throw new Error(prepared.reason);
