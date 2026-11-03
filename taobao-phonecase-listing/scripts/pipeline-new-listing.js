@@ -190,10 +190,15 @@ async function main() {
     skuColorStep = runStep('5r. SKU 颜色图（失败重试）', 'fill-sku-color-images.js', skuArgs);
   }
   steps.push(skuColorStep);
-  // 色图确认后，表格首列仍会沿用模板旧图。必须通过「更多批量 → 批量填充SKU搜索主图」
-  // 逐色把本次 SKU 图填到搜索主图列，不能只看 SKU 抽屉回读。
-  steps.push(runStep('5a. SKU 搜索主图（逐色填充并回读）', 'fill-sku-search-images.js', skuArgs));
-  // 兼容其他弹窗收尾；正常情况下 5a 已点完搜索主图弹窗的「确定」。
+  // 普通款原流程只替换 SKU 设置抽屉里的颜色图，不额外批量填充表格
+  // SKU 搜索主图。该额外步骤仅用于 DUO 四色模板（skuIncludesWhiteBg），
+  // 或在明确加 --fill-sku-search-images 时执行。
+  if (item.skuIncludesWhiteBg || process.argv.includes('--fill-sku-search-images')) {
+    steps.push(runStep('5a. SKU 搜索主图（DUO/显式启用）', 'fill-sku-search-images.js', skuArgs));
+  } else {
+    console.log('5a. SKU 搜索主图：普通款默认跳过（原上架流程无此步骤）');
+  }
+  // 兼容其他弹窗收尾。
   steps.push(runStep('5b. 关闭遗留弹窗', 'dismiss-dialogs.js', []));
   steps.push(runStep('6. 详情图（一次多选）', 'fill-detail-images.js', ['--dir', dir]));
   // 白底图：默认用目录里的 SKU_1（800x800 正视图纯白底），结果可控。
