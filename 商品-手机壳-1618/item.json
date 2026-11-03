@@ -1,0 +1,34 @@
+{
+  "catId": "150704",
+  "titleSuffix": "适用于苹果duo折叠手机壳磁吸新款原创iphone duo肤感磨砂玻璃保护壳可爱巨好看手机外壳",
+  "titleGuardMode": "warn",
+  "skuIncludesWhiteBg": true,
+  "assetsDir": "../商品图片_DY/M1030魔法女巫",
+  "price": 19.8,
+  "stock": 200,
+  "outerId": "PC-DUO-1618",
+  "outerIdPattern": "{prefix}-{适用手机型号.code}-{颜色分类.code}",
+  "attributes": {
+    "工艺技术": "热转印",
+    "款式": "保护壳",
+    "定制服务": "不支持定制服务",
+    "适用手机机型": "Apple/苹果"
+  },
+  "axes": {
+    "颜色分类": [
+      "【碳纤纹不带磁吸】",
+      "【碳纤纹带磁吸】",
+      "【电镀银不带磁吸】",
+      "【电镀银带磁吸】"
+    ],
+    "适用手机型号": {
+      "fromRegistry": "config/models.json",
+      "axis": "适用手机型号"
+    }
+  },
+  "logistics": {
+    "deliveryTime": "48小时内发货",
+    "publishTiming": "放入仓库"
+  },
+  "notes": "M1030魔法女巫"
+}
