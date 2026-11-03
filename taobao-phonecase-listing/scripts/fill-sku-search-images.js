@@ -85,6 +85,18 @@ async function readDialogOids(page) {
   }, DIALOG);
 }
 
+async function readDialogRowOid(page, index) {
+  return page.evaluate(
+    ({ selector, rowIndex }) => {
+      const row = [...document.querySelectorAll(selector + ' .sku-item')][rowIndex];
+      const image = row && row.querySelector('.sku-image-container img');
+      const match = ((image && (image.currentSrc || image.src)) || '').match(/(O1CN[A-Za-z0-9]+)/);
+      return match ? match[1] : null;
+    },
+    { selector: DIALOG, rowIndex: index }
+  );
+}
+
 async function readRowTexts(page) {
   return page.evaluate((selector) =>
     [...document.querySelectorAll(selector + ' .sku-item')].map((row) =>
@@ -179,19 +191,19 @@ async function prepareImages(page, baseNames, expectedOids) {
   return { ok: true, locators };
 }
 
-async function readTableOids(page) {
+async function readTableRows(page) {
   return page.evaluate(() => {
     const oid = (image) => {
       const match = ((image && (image.currentSrc || image.src)) || '').match(/(O1CN[A-Za-z0-9]+)/);
       return match ? match[1] : null;
     };
     return [...document.querySelectorAll('td[id$="-skuPicture"]')]
-      .sort((left, right) => {
-        const leftIndex = Number((left.id.match(/^(\d+)/) || [])[1]);
-        const rightIndex = Number((right.id.match(/^(\d+)/) || [])[1]);
-        return leftIndex - rightIndex;
-      })
-      .map((cell) => oid(cell.querySelector('img')));
+      .map((cell) => ({
+        index: Number((cell.id.match(/^(\d+)/) || [])[1]),
+        oid: oid(cell.querySelector('img')),
+      }))
+      .filter((row) => Number.isInteger(row.index) && row.index >= 0)
+      .sort((left, right) => left.index - right.index);
   });
 }
 
@@ -262,21 +274,15 @@ async function main() {
     ' 个颜色分组（每组 ' + expectedPerColor + ' 行）'
   );
 
-  // 弹窗里的进度会把模板自带图片也算成“已填充”。DUO 复制页因此常显示
-  // 4/4，但表格实际仍是模板 OID；不能据此跳过替换，必须每行按本次图片
-  // 强制重选，并在确认后以表格 OID 回读作为唯一成功判据。
-  const startIndex = 0;
-  console.log('  忽略模板既有填充进度，逐行强制替换 ' + rowCount + ' 行');
-
   const prepared = await prepareImages(page, baseNames, expectedOids);
   if (!prepared.ok) throw new Error(prepared.reason);
 
   const expectedForRows = colorIndexes.map((colorIndex) => expectedOids[colorIndex]);
-  if (startIndex >= rowCount) {
-    console.log('  全部行已填充，直接核对并确认');
-  } else {
-    const startedAt = Date.now();
-    for (let index = startIndex; index < rowCount; index += 1) {
+  console.log('  放弃不可信的模板进度，逐行按 OID 校验并填写 ' + rowCount + ' 行');
+  const startedAt = Date.now();
+  for (let index = 0; index < rowCount; index += 1) {
+    let applied = false;
+    for (let attempt = 1; attempt <= 2 && !applied; attempt += 1) {
       const currentFocus = await focusedRowIndex(page);
       if (currentFocus !== index) {
         const selected = await selectRow(page, index);
@@ -285,30 +291,27 @@ async function main() {
 
       const colorIndex = colorIndexes[index];
       await prepared.locators[colorIndex].click();
-      const advanced = await waitUntil(
-        async () => {
-          const progress = await readProgress(page);
-          return progress.filled > index || (index === rowCount - 1 && progress.filled >= rowCount);
-        },
-        { timeoutMs: 5000, intervalMs: 100 }
+      const verified = await waitUntil(
+        async () => (await readDialogRowOid(page, index)) === expectedForRows[index],
+        { timeoutMs: 3500, intervalMs: 100 }
       );
-      if (!advanced.ok) {
-        throw new Error(
-          '第 ' + (index + 1) + ' 行（' + baseNames[colorIndex] + '）填充后进度没有前进'
-        );
-      }
-
-      if ((index + 1) % 25 === 0 || index === rowCount - 1) {
-        const progress = await readProgress(page);
-        const seconds = Math.round((Date.now() - startedAt) / 1000);
-        console.log('  进度 ' + progress.text + '，已用 ' + seconds + ' 秒');
+      applied = verified.ok;
+      if (!applied && attempt === 1) {
+        console.log('  第 ' + (index + 1) + ' 行未落图，重新选中并重试一次');
+        await sleep(250);
       }
     }
-  }
+    if (!applied) {
+      const colorIndex = colorIndexes[index];
+      throw new Error(
+        '第 ' + (index + 1) + ' 行（' + baseNames[colorIndex] + '）两次填写后 OID 仍不一致'
+      );
+    }
 
-  const filled = await readProgress(page);
-  if (filled.filled !== rowCount) {
-    throw new Error('填充完成后进度仍为 ' + filled.text + '，期望 ' + rowCount + '/' + rowCount);
+    if ((index + 1) % 25 === 0 || index === rowCount - 1) {
+      const seconds = Math.round((Date.now() - startedAt) / 1000);
+      console.log('  已核对 ' + (index + 1) + '/' + rowCount + ' 行，已用 ' + seconds + ' 秒');
+    }
   }
 
   const confirm = page.locator(DIALOG + ' button').filter({ hasText: /^确定$/ }).first();
@@ -321,24 +324,18 @@ async function main() {
   });
   if (!closed.ok) throw new Error('点击「确定」后弹窗没有关闭');
 
-  const actualOids = await readTableOids(page);
-  let expectedForTable = expectedOids;
-  if (actualOids.length === expectedForRows.length) {
-    expectedForTable = expectedForRows;
-  } else if (actualOids.length > expectedOids.length && actualOids.length < expectedForRows.length) {
-    // 平台表格会虚拟化，只保留当前可见的一段行；用同一行前缀回读校验。
-    expectedForTable = expectedForRows.slice(0, actualOids.length);
-    console.log(
-      '  表格当前仅渲染 ' + actualOids.length + '/' + expectedForRows.length +
-      ' 行，按可见前缀回读；弹窗内完整进度为 ' + filled.text
-    );
-  }
-  if (!sameArray(expectedForTable, actualOids)) {
+  const tableRows = await readTableRows(page);
+  if (!tableRows.length) throw new Error('确认后表格没有渲染任何 SKU 搜索主图行');
+  // 平台 td id 使用 0 基行号；此前误按 1 基，导致回读整体错一位。
+  const mismatches = tableRows.filter((row) => expectedForRows[row.index] !== row.oid);
+  console.log(
+    '  表格当前渲染 ' + tableRows.length + '/' + expectedForRows.length +
+    ' 行，按各自真实行号回读校验'
+  );
+  if (mismatches.length) {
     throw new Error(
-      '表格 SKU搜索主图回读不一致：期望 ' +
-        expectedForTable.join(',') +
-        ' / 实际 ' +
-        actualOids.join(',')
+      '表格 SKU搜索主图行号回读不一致：' +
+        mismatches.map((row) => '第' + (row.index + 1) + '行=' + row.oid).join(',')
     );
   }
 
@@ -346,7 +343,7 @@ async function main() {
   if (risk.length) throw new Error('出现风控信号：' + risk.map((item) => item.id).join(','));
 
   console.log('');
-  console.log('SKU搜索主图已填充并通过表格回读：' + actualOids.join(','));
+  console.log('SKU搜索主图已逐行核对并通过表格行号回读：' + tableRows.map((row) => row.oid).join(','));
   console.log('=== 未提交商品。 ===');
   process.exit(0);
 }
