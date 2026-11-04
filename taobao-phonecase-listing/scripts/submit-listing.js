@@ -111,8 +111,11 @@ async function main() {
     await sleep(2000);
     const url = page.url();
     if (url.includes('success.htm')) {
-      await sleep(3000);
-      const text = await page.evaluate(() => document.body.innerText.replace(/\s+/g, ' '));
+      // 跳转成功页时 URL 会先变、document.body 后到；这里必须等 body 出现再读。
+      await page.waitForFunction(() => Boolean(document.body), undefined, { timeout: 10000 }).catch(() => {});
+      const text = await page
+        .evaluate(() => (document.body ? document.body.innerText.replace(/\s+/g, ' ') : ''))
+        .catch(() => '');
       result = { kind: 'success', url, text: text.slice(0, 400) };
       break;
     }
@@ -154,7 +157,7 @@ async function main() {
     let favorMatch = null;
     while (Date.now() - scoreWaitStart < SCORE_CAP_MS) {
       finalText = await page
-        .evaluate(() => document.body.innerText.replace(/\s+/g, ' '))
+        .evaluate(() => (document.body ? document.body.innerText.replace(/\s+/g, ' ') : ''))
         .catch(() => finalText);
       scoreMatch = finalText.match(/基础分\s*(\d+)\s*分/);
       favorMatch = finalText.match(/扶优分\s*(\d+)\s*分/);

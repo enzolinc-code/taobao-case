@@ -96,10 +96,11 @@ function buildItem(shop, no, design) {
 function needsCompression(dir) {
   if (!fs.existsSync(dir)) return false;
   const files = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && IMAGE_RE.test(e.name));
-  // 压缩脚本会保留 SKU_* 和 删除* 为 PNG；其余主图/详情图正常会转成 JPEG。
-  // 非 SKU 的 PNG 超过 1 张，说明这套素材还没有按上新压缩流程处理。
+  // 压缩脚本会保留 SKU_*、SKU1..4、删除* / 0删除* 和 _ 前缀文件为 PNG。
+  // 其他 PNG 超过 1 张，才说明主图/详情图还没有按上新流程压缩。
+  const preservedPng = /^(?:SKU_?|0?删除|_)/i;
   const nonSkuPng = files.filter((e) => /\.png$/i.test(e.name) &&
-    !e.name.startsWith('SKU_') && !e.name.startsWith('删除')).length;
+    !preservedPng.test(e.name)).length;
   return nonSkuPng > 1;
 }
 

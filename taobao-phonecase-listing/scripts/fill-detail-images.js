@@ -328,7 +328,11 @@ async function main() {
   }
 
   if (!process.argv.includes('--keep-old')) {
-    const cleared = await clearOldDetail(page);
+    // 空详情编辑器里仍会有「图片/文字」等 UI 图标，不能拿 img 数量判断是否有旧内容。
+    // 没有 content_item 模块就视为空，直接进入新增图片步骤。
+    const cleared = before.modules === 0
+      ? { cleared: true, alreadyEmpty: true }
+      : await clearOldDetail(page);
     console.log('清空旧详情: ' + JSON.stringify(cleared));
     mark('清空旧详情（含确认弹窗）');
     if (!cleared.cleared) {
@@ -364,20 +368,23 @@ async function main() {
 
   const confirmResult = await confirmSelection(page);
   console.log('确认: ' + JSON.stringify(confirmResult));
-  // 等详情模块数量发生变化（老写法固定等 4 秒）
-  await waitUntil(
+  // 等详情图真正落回编辑器，并逐张确认 O1CN。不能只看模块“发生过变化”，
+  // 因为平台会先清空、再异步插入；过早读取会看到 0 模块/3 个 UI 图标而误判成功。
+  let verify = { checked: false, problems: ['尚未读取详情图'] };
+  const refreshed = await waitUntil(
     async () => {
-      const s = await readDetailState(page);
-      return s && s.modules !== before.modules;
+      const state = await readDetailState(page);
+      if (!state || state.modules === 0 || state.images < baseNames.length) return false;
+      verify = await verifyDetailAreOurs(page, baseNames);
+      return verify.checked && verify.problems.length === 0;
     },
-    { timeoutMs: 8000, intervalMs: 400, minMs: 500 }
+    { timeoutMs: 30000, intervalMs: 700, minMs: 500 }
   );
   mark('确认+等详情刷新');
 
   const after = await readDetailState(page);
 
-  // 【硬校验】8 张详情图必须都是本次上传的那 8 个文件（防止命中同名旧图）
-  const verify = await verifyDetailAreOurs(page, baseNames);
+  // 【硬校验】详情图必须都是本次上传的图片（防止命中同名旧图或空详情）。
   if (!verify.checked) {
     console.log('   ⚠️ 图源核对: ' + verify.reason);
   } else if (verify.problems.length) {
@@ -388,10 +395,11 @@ async function main() {
   }
 
   const risk = await detectRiskSignals(page);
-  const shot = await screenshot(page, outDir, 'after');
+  const outputOk = refreshed.ok && verify.checked && verify.problems.length === 0;
+  const shot = await screenshot(page, outDir, outputOk ? 'after' : 'after-failed', { always: !outputOk });
   fs.writeFileSync(
     path.join(outDir, 'detail-report.json'),
-    JSON.stringify({ before, selected, confirmResult, after, risk, screenshot: shot }, null, 2),
+    JSON.stringify({ before, selected, confirmResult, refreshed, verify, after, risk, screenshot: shot }, null, 2),
     'utf8'
   );
 
@@ -400,7 +408,7 @@ async function main() {
   if (risk.length) console.log('风控信号: ' + risk.map((r) => r.id).join(', '));
   console.log('截图: ' + shot);
   console.log('=== 未提交商品。 ===');
-  process.exit(after.images > 0 && (!verify.checked || verify.problems.length === 0) ? 0 : 1);
+  process.exit(outputOk ? 0 : 1);
 }
 
 main().catch((err) => {
