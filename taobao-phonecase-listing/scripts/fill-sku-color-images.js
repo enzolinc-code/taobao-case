@@ -416,13 +416,17 @@ async function main() {
     const header = container.querySelector('.header .front-group label.next-checkbox-wrapper.pic');
     if (!header) return { ok: false, reason: '颜色分类 header 里没有 pic 复选框' };
     const input = header.querySelector('input.next-checkbox-input');
-    if (input) {
+    const wasChecked =
+      Boolean(input && input.checked) ||
+      header.classList.contains('next-checkbox-wrapper-checked') ||
+      header.className.includes('checked');
+    if (!wasChecked && input) {
       input.click();
       input.dispatchEvent(new Event('change', { bubbles: true }));
-    } else {
+    } else if (!wasChecked) {
       header.click();
     }
-    return { ok: true, wasChecked: header.className.includes('checked') };
+    return { ok: true, wasChecked, clicked: !wasChecked };
   });
   console.log('启用颜色图模式（勾选 header 复选框）: ' + JSON.stringify(toggled));
   // 等颜色项的上传口出现。

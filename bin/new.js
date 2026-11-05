@@ -78,9 +78,16 @@ function ledger(shop) {
 function buildItem(shop, no, design) {
   return {
     catId: shop.catId,
+    ...(design.title ? { title: design.title } : {}),
     titleSuffix: shop.titleSuffix,
     titleGuardMode: shop.titleRule.guardMode,
     skuIncludesWhiteBg: Boolean(shop.skuIncludesWhiteBg),
+    ...(shop.fillSkuSearchImages !== undefined
+      ? { fillSkuSearchImages: Boolean(shop.fillSkuSearchImages) }
+      : {}),
+    ...(shop.skipSkuColorImages
+      ? { skipSkuColorImages: true }
+      : {}),
     assetsDir: design.assetsDir,
     price: shop.price,
     stock: shop.stock,
@@ -152,7 +159,15 @@ function main() {
         process.exit(1);
       }
       const cfg = readJson(cfgPath);
-      return { no, design: { name: cfg.notes, assetsDir: cfg.assetsDir, dir: path.resolve(path.dirname(cfgPath), cfg.assetsDir) } };
+      return {
+        no,
+        design: {
+          name: cfg.notes,
+          title: cfg.title,
+          assetsDir: cfg.assetsDir,
+          dir: path.resolve(path.dirname(cfgPath), cfg.assetsDir),
+        },
+      };
     });
   } else {
     const pending = designs.filter((d) => !listed.has(d.name));

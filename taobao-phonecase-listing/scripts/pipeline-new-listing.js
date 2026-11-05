@@ -183,17 +183,25 @@ async function main() {
   steps.push(runStep('4. 换标题', 'set-listing-title.js', ['--item', itemPath]));
   const skuArgs = ['--dir', dir];
   if (item.skuIncludesWhiteBg) skuArgs.push('--include-white-sku');
-  let skuColorStep = runStep('5. SKU 颜色图（一次多选）', 'fill-sku-color-images.js', skuArgs);
-  if (!skuColorStep.ok) {
-    console.log('');
-    console.log('SKU 颜色图首次未完成（常见为素材中心未打开），自动重试一次。');
-    skuColorStep = runStep('5r. SKU 颜色图（失败重试）', 'fill-sku-color-images.js', skuArgs);
+  if (item.skipSkuColorImages) {
+    console.log('5. SKU 颜色图：按商品配置跳过（普通款正常流程不填充 SKU 图）');
+  } else {
+    let skuColorStep = runStep('5. SKU 颜色图（一次多选）', 'fill-sku-color-images.js', skuArgs);
+    if (!skuColorStep.ok) {
+      console.log('');
+      console.log('SKU 颜色图首次未完成（常见为素材中心未打开），自动重试一次。');
+      skuColorStep = runStep('5r. SKU 颜色图（失败重试）', 'fill-sku-color-images.js', skuArgs);
+    }
+    steps.push(skuColorStep);
   }
-  steps.push(skuColorStep);
   // 普通款原流程只替换 SKU 设置抽屉里的颜色图，不额外批量填充表格
   // SKU 搜索主图。该额外步骤仅用于 DUO 四色模板（skuIncludesWhiteBg），
   // 或在明确加 --fill-sku-search-images 时执行。
-  if (item.skuIncludesWhiteBg || process.argv.includes('--fill-sku-search-images')) {
+  const fillSkuSearchImages =
+    process.argv.includes('--fill-sku-search-images') ||
+    item.fillSkuSearchImages === true ||
+    (item.skuIncludesWhiteBg && item.fillSkuSearchImages !== false);
+  if (fillSkuSearchImages) {
     steps.push(runStep('5a. SKU 搜索主图（DUO/显式启用）', 'fill-sku-search-images.js', skuArgs));
   } else {
     console.log('5a. SKU 搜索主图：普通款默认跳过（原上架流程无此步骤）');

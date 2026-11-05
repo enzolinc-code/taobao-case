@@ -1,0 +1,37 @@
+{
+  "catId": "150704",
+  "title": "M1104涂鸦小白适用于磁吸全包防摔磨砂苹果iphone18promax手机壳肤感电镀黑边套华为mate80nova16小米17",
+  "titleSuffix": "适用于磁吸全包防摔磨砂苹果iphone18promax手机壳肤感电镀黑边套华为mate80nova16小米17",
+  "titleGuardMode": "warn",
+  "skuIncludesWhiteBg": true,
+  "fillSkuSearchImages": false,
+  "skipSkuColorImages": true,
+  "assetsDir": "D:\\AutoTaobao\\taobao-case\\_listing-work\\black-edge-assets-20261105\\M1104涂鸦小白-黑边款四色-1682",
+  "price": 19.8,
+  "stock": 200,
+  "outerId": "PC-BLACK-1682",
+  "outerIdPattern": "{prefix}-{适用手机型号.code}-{颜色分类.code}",
+  "attributes": {
+    "工艺技术": "热转印",
+    "款式": "保护壳",
+    "定制服务": "不支持定制服务",
+    "适用手机机型": "Apple/苹果"
+  },
+  "axes": {
+    "颜色分类": [
+      "磨砂黑边软边硬背 (普通款)",
+      "磨砂黑边软边硬背 (磁吸款)",
+      "磨砂银边软边硬背 (普通款)",
+      "磨砂银边软边硬背 (磁吸款)"
+    ],
+    "适用手机型号": {
+      "fromRegistry": "config/models.json",
+      "axis": "适用手机型号"
+    }
+  },
+  "logistics": {
+    "deliveryTime": "48小时内发货",
+    "publishTiming": "立即上架"
+  },
+  "notes": "M1104涂鸦小白"
+}
