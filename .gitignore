@@ -44,3 +44,7 @@ node_modules/
 __pycache__/
 *.pyc
 .venv/
+
+# 本地浏览器自动化运行目录
+.chrome-profile/
+_ego_taobao/
