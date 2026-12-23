@@ -32,6 +32,29 @@ const err = (msg) => { errors++; console.log('  ❌ ' + msg); };
 const warn = (msg) => { warnings++; console.log('  ⚠️ ' + msg); };
 const ok = (msg) => console.log('  ✅ ' + msg);
 
+// 一次性构建 assetsDir 绝对路径 → 显式 title 的映射（仅读有 title 字段的 item.json）。
+function buildItemTitleMap() {
+  const map = new Map();
+  let names = [];
+  try {
+    names = fs.readdirSync(ROOT)
+      .filter((n) => n.startsWith('商品-手机壳-') && fs.statSync(path.join(ROOT, n)).isDirectory());
+  } catch (_) { return map; }
+  for (const n of names) {
+    const ip = path.join(ROOT, n, 'item.json');
+    if (!fs.existsSync(ip)) continue;
+    try {
+      const it = JSON.parse(fs.readFileSync(ip, 'utf8'));
+      if (it.assetsDir && it.title) {
+        // assetsDir 是相对 item.json 所在目录的路径，需以该目录为基准解析
+        const itemDir = path.dirname(ip);
+        map.set(path.resolve(itemDir, it.assetsDir), it.title);
+      }
+    } catch (_) { /* 跳过坏文件 */ }
+  }
+  return map;
+}
+
 function loadConfig() {
   console.log('── 1. 配置 ────────────────────────────────');
   const need = [SHOP_CONFIG_REL, 'config/models.json', 'config/image-spec.json'];
@@ -89,6 +112,7 @@ function loadConfig() {
 function scanDesigns(cfg) {
   console.log('');
   console.log('── 2. 素材目录与命名 ──────────────────────');
+  const itemTitleMap = buildItemTitleMap();
   const designs = [];
   const seen = new Set();
   for (const root of cfg.shop.paths.assetsRoots) {
@@ -135,11 +159,14 @@ function scanDesigns(cfg) {
     } else if (counts.detail !== 8) {
       problems.push(d.name + '：详情图应为 8 张，实际 ' + counts.detail + ' 张');
     }
-    // 标题长度
-    const w = weight(d.name + cfg.shop.titleSuffix);
+    // 标题长度：若该设计对应的 item.json 显式写了 title，则以 title 为准（允许目录名超重时用精简标题）；
+    // 否则回退到「目录名 + 后缀」拼接。
+    const itemTitle = itemTitleMap.get(d.dir);
+    const titleBase = itemTitle || d.name;
+    const w = weight(titleBase + cfg.shop.titleSuffix);
     if (w > cfg.shop.titleRule.maxWeight) {
       problems.push(d.name + '：标题权重 ' + w + '/' + cfg.shop.titleRule.maxWeight +
-        '（后缀占 ' + weight(cfg.shop.titleSuffix) + '，目录名只能占 ' + cfg.shop.titleRule.designNameMaxWeight + ' 权重；汉字按 2 计）');
+        '（后缀占 ' + weight(cfg.shop.titleSuffix) + '，标题基础部分只能占 ' + cfg.shop.titleRule.designNameMaxWeight + ' 权重；汉字按 2 计）');
     }
     d.counts = counts;
     d.namingScheme = assets.namingScheme;
